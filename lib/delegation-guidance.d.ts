@@ -1,4 +1,11 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
-/** Keep native delegation available while preferring the visible custom-agent roster. */
-export declare function registerDelegationGuidance(ctx: Context, dispatch: ToolDefinition, askToolName: string): () => void;
+import type { RegistryPolicy } from './policy.ts';
+type Mode = RegistryPolicy['delegationMode'];
+type GuidanceOptions = {
+    mode?: () => Mode;
+    roster?: ToolDefinition;
+};
+/** Preserve the host's settlement and concurrency rules, even in solo mode. */
+export declare function registerDelegationGuidance(ctx: Context, dispatch: ToolDefinition, ask: ToolDefinition, options?: GuidanceOptions): () => void;
+export {};

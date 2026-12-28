@@ -29,6 +29,9 @@ try {
 
   // 2. Development utility ships, but its repository-only guard markers do not.
   const contents = execFileSync('tar', ['-tzf', tarball], { encoding: 'utf8' }).split(/\r?\n/)
+  const expectedRoles = ['analyst', 'architect', 'developer', 'reviewer', 'tester']
+    .map(id => `package/templates/agents/zh/${id}.md`)
+  assert.deepEqual(contents.filter(f => f.startsWith('package/templates/agents/') && f.endsWith('.md')).sort(), expectedRoles.sort())
   assert.ok(
     contents.includes('package/scripts/link-dsh-closure.mjs'),
     'explicit development linker is in the tarball',

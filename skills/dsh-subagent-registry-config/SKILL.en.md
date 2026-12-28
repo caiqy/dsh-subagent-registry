@@ -24,12 +24,12 @@ One markdown file is one agent: the `---` frontmatter holds metadata, and the bo
 | -------------- | -------- | ------------------ | ------------------------------------------------------------------------------------------------------ |
 | `name`         | yes      | —                  | agent id = file name (without .md). Missing or empty → **the whole file is dropped**.                  |
 | `deep`         | no       | `1`                | Non-negative integer. `0` = leaf (can work but is barred from dispatching subagents); `≥1` = a relative depth budget that may dispatch again. Non-integer/negative → whole file dropped. |
-| `display_name` | no       | absent             | Optional UI label; the subagent is labeled `display_name ?? name`, and resume/follow-ups find old runs by it. |
+| `display_name` | no | absent | Display only; not evidence of ownership. |
 | `description`  | no       | absent             | One-line blurb shown in the `use_agent` tool description's roster, for the main model to pick an agent. |
 | `model`        | no       | absent = inherit   | `provider/model` route; a value without a slash is treated as a provider name + that deployment's default model. |
 | `thinking`     | no       | absent = inherit   | `off`/`low`/`medium`/`high`/`max`, **case-sensitive**; any other value → whole file dropped.            |
 | `background`   | no       | absent = foreground | Strictly `true`/`false` (case-sensitive, no abbreviations); any other value → whole file dropped. `true` = dispatched to the background by default, can be followed up via ask_agent. |
-| `maxRounds`    | no       | absent = global    | Positive integer, per-agent round cap (overrides the global `dsh-tui.maxRounds`); non-positive-integer → whole file dropped. Consumed by the host TUI's hard-stop ladder. |
+| `maxRounds` | no | absent | Positive integer; fallback for enabled budgets. |
 
 Minimal template:
 
@@ -89,19 +89,20 @@ The plugin has no settings namespace; its configuration hangs on the **patch mou
 | `askToolName`   | `ask_agent`    | Follow-up tool name.                                                                                |
 | `leafDenyTools` | `[]`           | Empty = static default (`subagent`/`subagent_fork`/`workflow`/`ralph` + `toolName`) ∩ the host's currently registered tools (prevents stale names from tripping the host's fail-fast); non-empty is **passed through verbatim**, no intersection, stale entries are rejected by host validation. |
 | `resume`        | `auto`         | Resume mode, see the next section.                                                                  |
-| `language`      | `zh`           | UI/guide/shipped agent template language: `zh` / `en` / `ru`; restart dsh after changing, see the next section. |
+| `language`      | `zh`           | UI, command and guide language: `zh` / `en` / `ru`; restart dsh after changing, see the next section. |
 
 ### Concurrency and depth limits (dsh 0.1.7+, officially managed)
 
-The number of concurrently active subagents and the nesting depth are managed by the **official dsh-subagent service** (the plugin keeps no concurrency counter/queue of its own): `maxActiveSubagents` (default `8`) and `maxDepth` (default `1`), both volatile fields, hot-tunable without a restart. When the user wants "several parallel subagents / deeper nesting", write `subagent: { maxActiveSubagents: N, maxDepth: M }` in a profile patch, or call `settings.update('subagent', …)` at runtime; an agent file's `deep` only tightens within this official budget (`deep: 0` leaves have the dispatch tools removed outright). `maxRounds` (per-agent round cap) remains a frontmatter key of this plugin — the official seam has no round-budget capability, it is still consumed by the host TUI's hard-stop ladder.
+New installs and upgrades default to `host`: `deep` can only tighten the host and ancestor ceilings. Existing nested tasks may be rejected. Choose `relative` for the old per-child limit or `root` for root-only dispatch. Delegation defaults to `smart`; `legacy` restores the old guidance.
+Role budgets are opt-in. Each activation counts model requests and elapsed time. The policy maxRounds overrides the role frontmatter. Exceeding the budget cancels the activation and blocks automatic continuation. Unsupported hard restrictions fail before dispatch.
 
 ## Switching the plugin language (language)
 
 The plugin ships three languages: `zh` (Chinese, the default), `en` (English) and `ru` (Russian), selected by the `language` key of the entry config.
 
 - How to change it: set `language` to `zh` / `en` / `ru` in the plugin config (cordis.patch.yml or the web plugin settings), then restart dsh for it to take effect.
-- Scope: the web management panel texts, this guide (the matching body and model-facing routing description), and the agent templates seeded on first install (`templates/agents/<language>/`).
-- Existing agent files are never rewritten: to change the language of existing agents, edit `~/.dsh/agents/*.md` directly, or empty the agents dir and let seeding rebuild it in the new language.
+- The language setting applies to the management UI, commands and this guide. The five bundled roles always use Chinese display names, descriptions and prompts (`templates/agents/zh/`).
+- Existing agents are not rewritten. Edit individual roles to translate them; do not clear the directory.
 - When the user asks how to switch to the English/Russian UI: explain the steps above, or edit the config for them and remind them to restart. Trigger words: language, UI language, switch language, язык.
 
 ## Resume and follow-ups
@@ -111,7 +112,8 @@ The plugin ships three languages: `zh` (Chinese, the default), `en` (English) an
   New activation-line foreground runs use the `[fg] <display_name ?? name>` short prefix label (v0.14.0 used the long `[use_agent foreground] ` prefix, still recognized for compatibility); old-line foreground stays a plain-label one-shot. Background keeps the plain label; both foreground flavors are resumable.
   A later-cancelled pending input or an unclosed new turn also counts as resumable — do not look only at an earlier completed turn.
   The public APIs of both supported versions do not yet support managed cold resume with current composition and caller-only delivery; foreground resume is driven by `agents.resume`, can be stopped by cancelling the call, but does not occupy the manager's concurrency slots, is not managed by `interrupt_agent`, and cannot use stock `send_message` to reach the parent. New dispatches and background follow-ups are manager-managed.
-- **`ask_agent` targets background runs**: asks the most recent background run a follow-up and **waits for its reply** (by `agent` name or the `agent_id` returned at dispatch time — pass exactly one of the two; optional `timeout` second cap, `≤0` treated as not passed). A foreground one-shot run cannot be followed up — its resume goes through `use_agent`'s resume mechanism.
+- `list_custom_agents` lists roles on demand. `ask_agent` waits for the consuming turn. Only a unique background instance is addressable by name. Use `get_agent_result(agent_id, message_id)` for a late receipt, never resend on timeout. A label cannot prove ownership. Missing bindings or changed identity, workspace, model or limits block recovery.
+- `list_custom_agents({ name: "analyst", check_route: true })` checks model and effort metadata, not live generation. PTC inherits verified common development tools; list additional bindings in the role allow-list. Tool filtering is not filesystem isolation.
 
 ## Install & usage diagnostics (debug)
 
@@ -135,7 +137,8 @@ Note: dump-config shows the patch layer's **composition result**, not the runtim
 
 ### Step 3: wired? (dir scan + tool registration + model visibility)
 
-- `ls ~/.dsh/agents/`: on first startup (the dir was empty) the three preset agents workhorse / oldfox / rubber-duck are seeded — their presence means the agentsDir scan works.
+- Check `list_custom_agents` first. The Technical Analyst (`analyst`) traces causes, Software Architect (`architect`) compares designs, Software Engineer (`developer`) implements and self-tests, Code Reviewer (`reviewer`) inspects changes, and QA Engineer (`tester`) designs and runs acceptance checks. The lead makes decisions and selects roles as needed.
+- Defaults inherit model and reasoning effort and use `deep: 0`. Instructions do not enforce access; configure tool restrictions separately.
 - Ask the model in the session: "list your currently available tools" — `use_agent` / `ask_agent` should appear, and the `use_agent` description should carry the agent roster.
 - While at it, verify skill routing: tell the model "help me set up a subagent" — the `dsh-subagent-registry-config` skill should come up.
 
@@ -165,13 +168,13 @@ Note: dump-config shows the patch layer's **composition result**, not the runtim
 
 1. **An agent file is dropped** → look for parse errors in the startup/loader logs: a missing `name`, a non-integer or negative `deep`, or an invalid `thinking`/`background` value all **drop the whole file** (no downgraded repair).
 2. **An agent doesn't appear in the `use_agent` tool** → check in order: is agentsDir configured correctly (default `$DSH_HOME/agents`); is the file `<name>.md` placed directly at the top level of the dir (subdirectories are not recursed); is the frontmatter valid and does name match the file name (see the previous item). Opening or refreshing the web management page syncs the roster; on pure CLI/TUI the roster updates at the next mount, and new files are callable by name immediately.
-3. **Preset agents lost/modified** → first startup seeds the three preset agents workhorse / oldfox / rubber-duck only when the dir is empty; existing files are never overwritten, and a deletion is a deletion. Uninstalling the plugin also never touches the files in `~/.dsh/agents/`.
+3. **Missing roles** → Mounting seeds only directories with no top-level Markdown files. Existing rosters are not migrated. Copy desired files from `templates/agents/zh/` under the same names after checking conflicts and policies. Never clear the directory.
 
 
 ## Roster controls and selective rc.2 integration
 
-`disabledAgents` is an eighth entry-config key: an array of agent names, default `[]`, hot-reloaded without changing agent files. Disabled agents are omitted from both tool rosters; dispatch and follow-ups by name are rejected. An existing background run can still be addressed by `agent_id`.
+`disabledAgents` is an eighth entry-config key: an array of agent names, default `[]`, hot-reloaded without changing agent files. Disabled agents are omitted from both tool rosters; dispatch and follow-ups by name are rejected. Disabled roles also reject follow-ups by `agent_id`.
 
-Run `/registry-config` on a host with command and question services. Check every agent that should be disabled, including currently disabled names; uncheck to re-enable. Saving refreshes both tool descriptions. Cancellation writes nothing; names missing from the displayed roster retain their existing configuration. Without an interactive question surface, edit `disabledAgents` in the plugin entry config. Example: `disabledAgents: [oldfox]`.
+Run `/registry-config` on a host with command and question services. Check every agent that should be disabled, including currently disabled names; uncheck to re-enable. Saving refreshes both tool descriptions. Cancellation writes nothing; names missing from the displayed roster retain their existing configuration. Without an interactive question surface, edit `disabledAgents` in the plugin entry config. Example: `disabledAgents: [reviewer]`.
 
 This fork selectively integrates upstream v0.20.0 rc.2 activation, direct-child lookup and resume/join/drain fixes, preserving per-step delegation-tool admission. It excludes the new opt-in templates, Native/Codemode host presets and PTC toolchain. Integration checks and real-host checks are reported separately.

@@ -21,46 +21,48 @@ partial work. No host patching, no code — a markdown file per agent.
 - **Background dispatch + two-way follow-ups** — `background: true` runs the
   agent as a durable background conversation while the parent keeps working;
   `ask_agent` sends a follow-up and waits for the reply.
-- **Three personas out of the box** — `workhorse` / `oldfox` / `rubber-duck`
-  are seeded on first start (see below).
+- **Five development roles** — use only the specialist needed; handle simple tasks directly.
 - **Built on the official subagent machinery** — no reimplementation: every
   custom agent starts through dsh's stock `spawn` provider, so each child is a
   real dsh subagent (full session, persistence, continuable). New capabilities
   in the official subagent stack (bidirectional messaging, say) are inherited
   automatically; the native `subagent` tool keeps working alongside — the two
   coexist without interference.
-- **Pure plugin** — supports the RC/stable line's public subagent machinery (compatibility validated through DSH `0.2.0-rc.2` and `0.2.1-rc.2`); uninstalls cleanly at any time. The alpha line is not supported.
+- **Pure plugin** — uses the host's public subagent machinery. The development branch has isolated checks on `0.3.0-rc.5` and `0.4.0-rc.1` in addition to the older RC matrix. Alpha probes do not imply support. See the [compatibility report (Chinese)](docs/SUBAGENT-COMPATIBILITY.md).
 
 Dispatch is selected by public API availability (feature detection, no version-number branches): the 0.2.1 line uses `startActivation` with `caller` / `parent` delivery for foreground/background work; the 0.2.0 line uses `start` / `startContinuable`. A selected call's failure is propagated without retrying through another dispatch API. On the 0.2.1 line the start request no longer carries a child persona or the leaf tool filter — the plugin installs the reserved persona section and leaf restriction on the child's own agent scope at the `subagent/start` edge (the same section and window the host's own composition uses), matching the 0.2.0-line request-field semantics. Foreground resume uses public `agents.resume` with current composition and caller cancellation, but is outside manager capacity and `interrupt_agent` control; resumed children cannot use stock `send_message` to contact the parent. Background follow-ups remain managed. Failure to inspect or resume a selected session is an error; use explicit `fresh: true` to restart.
 
-## The three shipped agents
+## Five bundled roles (Chinese only)
 
-Seeded into `~/.dsh/agents/` on first start (only when the directory holds no
-parsable agent — your edits are never overwritten). All three are ordinary
-markdown files: edit them freely.
+The lead decides scope, assigns disjoint writes and integrates results. Choose by the missing deliverable, not a mandatory sequence.
 
-| Agent | Role | Example |
-| ----- | ---- | ------- |
-| **workhorse** (牛马狗) | The workhorse: writes code, investigates, tests, deploys — all the grunt work; default `deepseek-flash`, guarded against dangerous operations | "Use workhorse to turn the release checklist into a table" |
-| **oldfox** (老法师) | The advisor who doesn't build: analysis, trouble shooting, review, audits — checks, never implements; `glm-5.3` | "Have oldfox review this design" |
-| **rubber-duck** (小黄鸭) | Multimodal visual agent: reads screenshots / charts / handwriting, draws plotext / mermaid / matplotlib figures; runs on an image-capable model | "Use rubber-duck on this screenshot, extract the page text" |
+| When | Role | Deliverable |
+| --- | --- | --- |
+| A system or symptom needs explanation | [Technical Analyst](templates/agents/zh/analyst.md) · `analyst` | Call path, evidence and a discriminating check |
+| A design or interface needs a decision | [Software Architect](templates/agents/zh/architect.md) · `architect` | Viable options, trade-offs, compatibility and rollback |
+| Behavior and write scope are clear | [Software Engineer](templates/agents/zh/developer.md) · `developer` | Focused change, regression tests and self-checks |
+| A proposal or diff needs a second opinion | [Code Reviewer](templates/agents/zh/reviewer.md) · `reviewer` | Substantiated risks by impact, trigger and consequence, or no findings |
+| Test design or acceptance evidence is needed | [QA Engineer](templates/agents/zh/tester.md) · `tester` | Scenarios, expected vs observed results, reproductions and untested cases |
+
+All five are foreground leaves (`deep: 0`) by default, inheriting model and reasoning settings unless overridden by workspace profiles. Only the Software Engineer is asked to edit source. Role instructions are not a sandbox: configure tool restrictions in collaboration policy for enforcement and check host support.
 
 ## Usage
 
-Install, restart dsh, then just ask in the conversation — the main model picks
-the agent by name:
+Example: `use_agent(agent: "analyst", prompt: "A follow-up sometimes returns the previous reply. Trace the receipt mapping without edits and identify a triggering sequence.", fresh: true)`. Use `fresh: true` for a separate task; follow up on background work with `ask_agent(agent_id: "returned instance ID", message: "…")`.
 
-> Use workhorse to turn today's release checklist into a table
+For a local matching bug, give `developer` the write scope and acceptance criteria. If batched receipts require a new storage contract, ask `architect` to compare backward-compatible options first. The lead chooses one. On the same candidate, `reviewer` can inspect concurrency hazards while `tester` reproduces a late receipt independently.
 
-Under the hood that is `use_agent(agent: "workhorse", prompt: "…")`. For
-background runs, follow up with `ask_agent(agent: "worker", message: "…")` —
-it waits for the reply.
+**Upgrades:** Mounting seeds defaults only if `agentsDir` has no top-level Markdown files. Existing roles (`workhorse`, `oldfox`, `rubber-duck` included) are not replaced, renamed or aliased. Copy selected templates above under their original names without overwriting files. Check model, disable and permission settings for each new ID.
 
 ## Subagent preset manager
 
 Select **子智能体** in the left sidebar navigation to open a full workspace page. It reads the configured `agentsDir` and supports creating, copying, editing, repairing complete source, and deleting presets. Broken files keep their diagnostics; reading or refreshing an empty directory does not seed files. Existing internal names are fixed. Display-name changes require confirmation because older runs may no longer be found by name.
 
-Opening, refreshing, saving, or deleting refreshes the roster for subsequent model requests without stopping running calls or changing their personas. After manual file edits, reopen or refresh the page. CLI/TUI dispatch still reads each role at invocation; without the Web manager its static roster updates on remount.
+The manager and external Markdown saves refresh the roster without interrupting running calls. Refresh manually or remount if watching is unavailable. Dispatch always rereads the file.
+
+Use the collaboration and runs tabs to edit policy and inspect workspace-specific summaries. `list_custom_agents` pages through the active roles. Only a unique background instance is addressable by name. Use `get_agent_result(agent_id, message_id)` for a late receipt, never resend on timeout. A label cannot prove ownership. Missing bindings or changed identity, workspace, model or limits block recovery.
+
+Run history uses workspace IDs and current parent-session membership, not shared directories. Unassigned runs stay session-local. Legacy records require a matching parent and directory digest. Browsing never rewrites the ledger; verified continuations and follow-ups upgrade the binding.
 
 Updates preserve unknown fields, comments and untouched body text, reject external revisions, and use full source editing when local changes cannot be preserved safely. Failed saves and cancelled discard confirmations retain the draft. Switching host pages retains the current client's draft; restarting or unloading the plugin does not. Deletion confirms the impact on profiles sharing the directory.
 
@@ -95,13 +97,9 @@ official ActivationManager schedules): `maxActiveSubagents` (live-children
 cap, default `8`) and `maxDepth` (delegation-depth cap, default `1`). Both are
 volatile fields, tunable without a restart — via a profile patch
 `subagent: { maxActiveSubagents: N, maxDepth: M }` or at runtime with
-`settings.update('subagent', …)`. The `use_agent` `deep` frontmatter only
-tightens within that official depth budget (`deep: 0` leaves strip every
-agent-spawning tool outright).
+`settings.update('subagent', …)`. New installs and upgrades default to `host`: `deep` can only tighten the host and ancestor ceilings. Existing nested tasks may be rejected. Choose `relative` for the old per-child limit or `root` for root-only dispatch. Delegation defaults to `smart`; `legacy` restores the old guidance.
 
-`maxRounds` (a per-agent turn budget) **stays**: the official subagent seam
-has no round-budget capability, and the key is still consumed by the host
-TUI's hard-stop ladder.
+Role budgets are opt-in. Each activation counts model requests and elapsed time. The policy maxRounds overrides the role frontmatter. Exceeding the budget cancels the activation and blocks automatic continuation. Unsupported hard restrictions fail before dispatch.
 
 → **Full reference**: [docs/AGENT-FORMAT.md](docs/AGENT-FORMAT.md) — every key's
 validation and failure modes, `deep`/`thinking` semantics, resume mechanics,
@@ -120,7 +118,7 @@ section of the cordis.patch.yml `insert` entry):
 | `askToolName`   | `ask_agent`     | Follow-up tool name.                                                                              |
 | `leafDenyTools` | `[]`            | Tool deny list for `deep: 0` leaf children; empty = static default intersected with the host's registered tools. |
 | `resume`        | `auto`          | Resume mode: `auto` / `opt-in` / `off`.                                                           |
-| `language`      | `zh`            | UI language: `zh` (Chinese, the default) / `en` (English) / `ru` (Русский). Affects the web management panel texts, the bundled skill body and its model-facing routing description, and the agent templates seeded on first install (`templates/agents/<language>/`); restart dsh after changing. Existing agent files are never rewritten. |
+| `language`      | `zh`            | UI, commands and configuration guide: `zh` (default), `en` or `ru`. Restart after changes. The five bundled roles are always in Chinese; existing agent files are never rewritten. |
 
 ## Bundled skill
 
@@ -220,8 +218,8 @@ Apache-2.0; original MIT contributions are retained in LICENSE-MIT and NOTICE.
 
 ## Roster controls and selective rc.2 integration
 
-`disabledAgents` is an eighth entry-config key: an array of agent names, default `[]`, hot-reloaded without changing agent files. Disabled agents are omitted from both tool rosters; dispatch and follow-ups by name are rejected. An existing background run can still be addressed by `agent_id`.
+`disabledAgents` is an eighth entry-config key: an array of agent names, default `[]`, hot-reloaded without changing agent files. Disabled agents are omitted from both tool rosters; dispatch and follow-ups by name are rejected. Disabled roles also reject follow-ups by `agent_id`.
 
-Run `/registry-config` on a host with command and question services. Check every agent that should be disabled, including currently disabled names; uncheck to re-enable. Saving refreshes both tool descriptions. Cancellation writes nothing; names missing from the displayed roster retain their existing configuration. Without an interactive question surface, edit `disabledAgents` in the plugin entry config. Example: `disabledAgents: [oldfox]`.
+Run `/registry-config` on a host with command and question services. Check every agent that should be disabled, including currently disabled names; uncheck to re-enable. Saving refreshes both tool descriptions. Cancellation writes nothing; names missing from the displayed roster retain their existing configuration. Without an interactive question surface, edit `disabledAgents` in the plugin entry config. Example: `disabledAgents: [reviewer]`.
 
 This fork selectively integrates upstream v0.20.0 rc.2 activation, direct-child lookup and resume/join/drain fixes, preserving per-step delegation-tool admission. It excludes the new opt-in templates, Native/Codemode host presets and PTC toolchain. Integration checks and real-host checks are reported separately.

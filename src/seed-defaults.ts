@@ -1,19 +1,8 @@
 /**
- * One-time seeding of the bundled default agent roster into the agents
- * directory. A fresh install starts with a usable roster (workhorse /
- * oldfox / rubber-duck) instead of an empty `use_agent` tool.
- *
- * Semantics (mirrors the legacy-layout migration in ./agents-dir.ts): the
- * seed runs only while the target directory holds NO agents — the first
- * non-empty state, however it came about (user files, restored backups),
- * marks the directory as user-owned. Consequences: an existing file is
- * never overwritten, and a deleted default stays deleted. Reruns are
- * no-ops.
- *
- * The templates are language-specific: `templates/agents/<language>/`
- * (zh is the Chinese default set, en the English translation, ru the
- * Russian one). The language is fixed at first seeding time only — the
- * seeded files are never rewritten by a later language change.
+ * Seed the Chinese development roles independently of UI language when
+ * the directory has no Markdown files. Existing rosters, including older
+ * defaults and files awaiting repair, are user-owned. Removing the last
+ * file makes the directory eligible again on the next mount.
  *
  * @module seed-defaults
  */
@@ -21,17 +10,11 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Language } from './preset-contract.ts'
-import { listAgentFiles, parseAgentMarkdown } from './agents-dir.ts'
+import { parseAgentMarkdown } from './agents-dir.ts'
 
-/**
- * The package-shipped default roster for one language
- * (`<package root>/templates/agents/<language>`), resolved relative to the
- * compiled file so it works from any cwd. The `templates` directory ships
- * in the npm `files` list.
- */
-export function bundledAgentsTemplatesDir(language: Language = 'zh'): string {
-  return resolve(dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'agents', language)
+/** Resolve the single bundled roster relative to the compiled module. */
+export function bundledAgentsTemplatesDir(): string {
+  return resolve(dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'agents', 'zh')
 }
 
 /**
@@ -44,24 +27,23 @@ export function bundledAgentsTemplatesDir(language: Language = 'zh'): string {
  */
 export function seedBundledAgents(
   targetDir: string,
-  language: Language = 'zh',
-  sourceDir: string = bundledAgentsTemplatesDir(language),
+  sourceDir: string = bundledAgentsTemplatesDir(),
 ): { seeded: number; errors: Array<{ file: string; error: string }> } {
   mkdirSync(targetDir, { recursive: true })
-  const { agents } = listAgentFiles(targetDir)
-  if (agents.length > 0) return { seeded: 0, errors: [] }
+  if (readdirSync(targetDir).some(file => file.toLowerCase().endsWith('.md'))) return { seeded: 0, errors: [] }
   if (!existsSync(sourceDir)) return { seeded: 0, errors: [] }
   let seeded = 0
   const errors: Array<{ file: string; error: string }> = []
   for (const entry of readdirSync(sourceDir, { withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith('.md')) continue
     const sourcePath = join(sourceDir, entry.name)
-    const parsed = parseAgentMarkdown(readFileSync(sourcePath, 'utf8'), sourcePath)
+    const source = readFileSync(sourcePath)
+    const parsed = parseAgentMarkdown(source.toString('utf8'), sourcePath)
     if (!parsed.ok) {
       errors.push({ file: entry.name, error: parsed.error })
       continue
     }
-    writeFileSync(join(targetDir, `${parsed.agent.meta.name}.md`), readFileSync(sourcePath))
+    writeFileSync(join(targetDir, `${parsed.agent.meta.name}.md`), source, { flag: 'wx' })
     seeded++
   }
   return { seeded, errors }

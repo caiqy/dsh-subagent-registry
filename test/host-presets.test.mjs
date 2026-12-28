@@ -25,9 +25,11 @@ import Credentials from '@deepseek-ai/dsh-credentials-local'
 import * as Connection from '@deepseek-ai/dsh-client-connection'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import * as Registry from '../lib/index.js'
+import { hostFixture } from './host-parent.mjs'
 
 const root = await mkdtemp(join(tmpdir(), 'registry-presets-host-'))
 const ctx = new Context()
+const host = hostFixture(ctx)
 let release
 const gate = new Promise(resolve => { release = resolve })
 let started
@@ -98,7 +100,7 @@ try {
   assert.equal(login.status, 303)
   const cookie = login.headers.get('set-cookie')?.split(';')[0]
   assert(cookie)
-  const parent = await ctx.agentLoop.create(SessionId('presets-parent'), { provider: 'smoke', model: 'parent' })
+  const parent = await host.openParent(SessionId('presets-parent'))
   const scope = scopeOf(parent.ctx)
   const registry = await ctx.plugin(Registry, { agentsDir: directory, provider: 'spawn', toolName: 'use_agent', askToolName: 'ask_agent' })
   for (const runtime of ctx.registry.values()) for (const fiber of runtime.fibers) await fiber.await()
@@ -116,6 +118,10 @@ try {
   }
   const before = await readFile(join(directory, 'worker.md'), 'utf8')
   assert.equal((await request('remove', { id: 'worker', version: 'bad' }, { Cookie: '' })).status, 401)
+  assert.equal((await request('save-policy', null, { Cookie: '' })).status, 401)
+  assert.equal((await request('dashboard', null, { Origin: 'https://untrusted.example' })).status, 403)
+  assert.equal((await call('workspaces', null)).code, 'workspace_unavailable')
+  assert.equal((await call('policy', null)).value.policy.depthPolicy, 'host')
   assert.equal((await request('save', { id: 'intruder', version: null }, { Origin: 'https://untrusted.example' })).status, 403)
   assert.equal(await readFile(join(directory, 'worker.md'), 'utf8'), before)
   assert.equal((await call('save', { id: '../escape', version: null, source: 'bad' })).ok, false)
@@ -176,7 +182,7 @@ try {
 } finally {
   releaseGrand()
   release()
-  await ctx.fiber.dispose()
+  await host.dispose()
   assert(root.startsWith(join(tmpdir(), 'registry-presets-host-')))
   await rm(root, { recursive: true, force: true })
 }

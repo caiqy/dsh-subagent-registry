@@ -23,6 +23,7 @@ import * as Delegate from '@deepseek-ai/dsh-tool-subagent'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import * as Registry from '../lib/index.js'
+import { hostFixture } from './host-parent.mjs'
 import { createLegacyDescendantJoin } from '../lib/host-compat.js'
 import { foregroundLabel } from '../lib/resume.js'
 
@@ -61,6 +62,7 @@ class ScriptedAdapter extends LlmAdapter {
 
 const root = await mkdtemp(join(tmpdir(), 'dsh-registry-host-'))
 const ctx = new Context()
+const host = hostFixture(ctx)
 const adapter = new ScriptedAdapter()
 let parentJoin
 try {
@@ -85,11 +87,13 @@ try {
   await ctx.plugin(Delegate, { provider: 'spawn', toolName: 'subagent', backgroundMode: 'continuable', maxDepth: 1 })
   await ctx.plugin(Delegate, { provider: 'fork', toolName: 'subagent_fork', backgroundMode: 'continuable', maxDepth: 1 })
   await ctx.plugin(SkillRegistry)
-  const parent = await ctx.agentLoop.create(SessionId('registry-smoke-parent'), { provider: 'smoke', model: 'parent' })
+  const parent = await host.openParent(SessionId('registry-smoke-parent'))
   const scope = scopeOf(parent.ctx)
   const assemble = () => ctx.systemPrompt.assemble({ scope })
   const textOfAssembly = assembly => assembly.sections.map(section => section.text).join('\n')
   const baseline = await assemble()
+  const { savePolicy } = await import('../lib/policy.js')
+  savePolicy(agentsDir, { depthPolicy: 'host', delegationMode: 'legacy', roles: {} })
   const registry = await ctx.plugin(Registry, { agentsDir, provider: 'spawn', toolName: 'use_agent', askToolName: 'ask_agent' })
   const guided = await assemble()
   const guidance = guided.sections.find(section => section.text.startsWith('When delegating,'))?.text
@@ -101,7 +105,7 @@ try {
   assert.doesNotMatch(guidance, /`subagent`/)
   assert.doesNotMatch(textOfAssembly(guided), /Handle simple tasks directly when delegation would add no value/)
   assert.equal((textOfAssembly(guided).match(/Start independent calls/g) ?? []).length, 1)
-  assert.deepEqual(guided.tools.filter(tool => !['use_agent', 'ask_agent'].includes(tool.name)), baseline.tools)
+  assert.deepEqual(guided.tools.filter(tool => !['use_agent', 'ask_agent', 'list_custom_agents', 'get_agent_result'].includes(tool.name)), baseline.tools)
   assert.deepEqual(guided.contexts, baseline.contexts)
   assert.deepEqual(guided.variables, baseline.variables)
   // Assembly-only runtime: no PTC program runs in this test.
@@ -213,7 +217,7 @@ try {
   console.log('host-activation: PASS — plugin mount, English guidance, native schemas, visibility, renamed tools, unmount, foreground/background, cold resume, ask, cancellation, persisted errors')
 } finally {
   parentJoin?.dispose()
-  await ctx.fiber.dispose()
+  await host.dispose()
   assert.equal(resolve(root), root)
   assert(root.startsWith(join(tmpdir(), 'dsh-registry-host-')))
   await rm(root, { recursive: true, force: true })

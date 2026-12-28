@@ -42,6 +42,11 @@ import { askAgentTool } from './interactive.ts'
 import { registerDelegationGuidance } from './delegation-guidance.ts'
 import { registerPresetsRpc } from './presets-rpc.ts'
 import { installChildCompositionListener } from './host-compat.ts'
+import { resolveCold } from './binding.ts'
+import { readPolicy } from './policy.ts'
+import { registerProgramSnapshot } from './program-tools.ts'
+import { agentResultTool } from './result-tool.ts'
+import { listCustomAgentsTool, watchRoster } from './roster.ts'
 
 // Profile-aware runtime synthesis (the read side of the model-profile
 // feature): dsh-tui-pi imports these from this package.
@@ -162,10 +167,9 @@ export const inject = ['tools', 'subagents', 'agents', 'skills', 'systemPrompt']
  * (default: all agent-spawning tools in the dsh base distribution plus
  * `toolName` itself), `resume` selects when `use_agent` continues a
  * prior interrupted run of the same agent (default `auto`), and
- * `language` selects the UI/skill/seed language (`zh` Chinese default,
- * `en`, `ru`): the bundled skill body and its model-facing routing
- * description, the web panel texts and the agent templates seeded on
- * first install all follow it. `disabledAgents` is a volatile roster filter.
+ * `language` selects the UI and bundled skill language (`zh` by default,
+ * `en`, `ru`). The bundled agent roster is always Chinese.
+ * `disabledAgents` is a volatile roster filter.
  */
 export const Config = z.object({
   agentsDir: z.string().default('~/.dsh/agents'),
@@ -179,10 +183,7 @@ export const Config = z.object({
 })
 
 export function apply(ctx: Context, config: RunAgentConfig): void {
-  // The UI/skill/seed language: read once at apply time (the schema default
-  // keeps `zh` when the key is absent). The runConfig-wide type keeps working
-  // whether or not the shared RunAgentConfig interface already carries the
-  // field.
+  // Locale affects the UI, commands and configuration guide, not agent files.
   const language: Language = (config as { language?: Language }).language ?? 'zh'
   // `inject = ['skills']` guarantees the service exists on every real host;
   // register unconditionally so a missing service fails loud instead of
@@ -197,15 +198,11 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
   // expansion).
   const dir = config.agentsDir === '~/.dsh/agents' ? agentsDir() : expandHome(config.agentsDir)
   const runConfig: RunAgentConfig & { language: Language } = { ...config, agentsDir: dir, language }
-  // One-time seeding of the bundled default roster (workhorse / oldfox /
-  // rubber-duck) into the configured agents dir: a fresh install starts
-  // with a usable roster. Runs synchronously BEFORE the tool registers, so
-  // the roster the model sees already includes the defaults; runs only
-  // while the dir holds no agents, so existing files and deletions are
-  // always user-owned. Best-effort: an unwritable dir must not break the
-  // plugin mount, so failures are swallowed.
+  registerProgramSnapshot(ctx, runConfig)
+  // Seed before registration so the first tool description includes the roles.
+  // Any existing Markdown file, even a broken one, protects a user-owned roster.
   try {
-    seedBundledAgents(dir, runConfig.language)
+    seedBundledAgents(dir)
   } catch {
     // Seeding is an install convenience, never a hard dependency.
   }
@@ -228,14 +225,18 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
   // and this listener installs them on the child scope at the `subagent/start`
   // edge — before the first prompt is queued. No-op on the 0.2.0 line (the
   // request fields exist there; nothing is ever parked).
-  ctx.effect(() => installChildCompositionListener(ctx), 'dsh-subagent-registry:child-composition')
+  ctx.effect(() => installChildCompositionListener(ctx, info => resolveCold(ctx, runConfig, info)), 'dsh-subagent-registry:child-composition')
   const registerTool = (): void => {
     ctx.effect(() => {
       let definition = runAgentTool(ctx, runConfig)
       let followUpDefinition = buildFollowUp()
       let dispatch = ctx.tools.register(definition)
       let followUp = ctx.tools.register(followUpDefinition)
-      let guidance = registerDelegationGuidance(ctx, definition, config.askToolName ?? 'ask_agent')
+      const roster = listCustomAgentsTool(ctx, runConfig, () => definition)
+      const removeRoster = ctx.tools.register(roster)
+      const removeResult = ctx.tools.register(agentResultTool(ctx, dir))
+      const options = { roster, mode: () => readPolicy(dir).delegationMode }
+      let guidance = registerDelegationGuidance(ctx, definition, followUpDefinition, options)
       let active = true
       let pending = Promise.resolve()
       function buildFollowUp() {
@@ -243,6 +244,7 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
           agentsDir: dir,
           toolName: config.askToolName ?? 'ask_agent',
           dispatchToolName: config.toolName,
+          provider: config.provider, leafDenyTools: config.leafDenyTools,
           disabledAgents: runConfig.disabledAgents,
         })
       }
@@ -255,10 +257,8 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
         if (!active || (!dispatchChanged && !followUpChanged)) return
         const previous = definition
         const previousFollowUp = followUpDefinition
-        if (dispatchChanged) {
-          guidance()
-          await dispatch()
-        }
+        guidance()
+        if (dispatchChanged) await dispatch()
         if (followUpChanged) {
           await followUp()
         }
@@ -285,22 +285,22 @@ export function apply(ctx: Context, config: RunAgentConfig): void {
             followUp = ctx.tools.register(previousFollowUp)
             followUpDefinition = previousFollowUp
           }
-          if (dispatchChanged) {
-            guidance = registerDelegationGuidance(ctx, previous, config.askToolName ?? 'ask_agent')
-          }
+          guidance = registerDelegationGuidance(ctx, previous, previousFollowUp, options)
           throw error
         }
-        if (dispatchChanged) {
-          guidance = registerDelegationGuidance(ctx, definition, config.askToolName ?? 'ask_agent')
-        }
+        guidance = registerDelegationGuidance(ctx, definition, followUpDefinition, options)
       }
       refreshRoster = () => {
         const operation = pending.then(replace)
         pending = operation.catch(() => {})
         return operation
       }
+      const unwatch = watchRoster(dir, () => refreshRoster())
       return async () => {
         active = false
+        unwatch()
+        await removeResult()
+        await removeRoster()
         refreshRoster = async () => {}
         await pending
         guidance()

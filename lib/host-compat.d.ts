@@ -2,8 +2,9 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { SessionId } from '@deepseek-ai/dsh-session';
-import type { SubagentResult, SubagentStartRequest } from '@deepseek-ai/dsh-subagent';
+import type { SubagentResult, SubagentRunInfo, SubagentStartRequest } from '@deepseek-ai/dsh-subagent';
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools';
+import { type GuardPlan } from './guard.ts';
 export interface LegacyRun {
     readonly id: SessionId;
     readonly localAgent: Agent | undefined;
@@ -84,31 +85,19 @@ export declare function waitForChildWork(ctx: Context, parent: Agent, root?: Age
 export interface ChildComposition {
     readonly persona: string;
     readonly toolFilter?: ToolRestriction;
+    readonly guard?: GuardPlan;
 }
 /** The start-request shape this plugin dispatches: the host fields plus the inline composition the 0.2.0 line reads. */
 export type DispatchRequest = Omit<SubagentStartRequest, 'label' | 'signal'> & ChildComposition;
-/**
- * Park the composition a fresh activation-host dispatch installs on its child
- * at the start edge. The entry lives until the delegating parent session is
- * disposed: an activation-model child materializes a fresh agent scope per
- * run, so the composition must survive every per-run settlement and stay
- * available for each later wake.
- */
+/** Reserve one start edge, not authority for a later cold wake. */
 export declare function reserveChildComposition(childId: SessionId, parentId: SessionId, composition: ChildComposition): void;
 /** Drop a reserved composition whose dispatch failed before the start edge. */
 export declare function releaseChildComposition(childId: SessionId): void;
 /**
- * Install this plugin's reserved child compositions on activation hosts.
- * Returns a no-op disposer on legacy hosts (the 0.2.0 line keeps the inline
- * request fields, so nothing is parked and no start edge can match a reserved
- * id). The activation model materializes a fresh agent scope for every run of
- * a parked child — first dispatch, each follow-up wake, each manager-driven
- * resume — and agent-scoped contributions unwind with that scope, so the
- * listener re-installs the composition at every start edge of a reserved
- * child (mirroring the host's own per-materialization composition) and prunes
- * the reservation when the delegating parent session is disposed.
+ * A reservation authorizes one materialization only. A later wake, including
+ * native send_message, must resolve its persisted binding against current policy.
  */
-export declare function installChildCompositionListener(ctx: Context): () => void;
+export declare function installChildCompositionListener(ctx: Context, resolveCold?: (info: SubagentRunInfo) => ChildComposition | undefined): () => void;
 /** Drain exactly this forest, preserving the service receiver on both hosts. */
 export declare function drainRunDescendants(ctx: Context, root: Agent): Promise<void>;
 /** Install before driving the root; lifecycle edges also cover uncataloged external runs. */

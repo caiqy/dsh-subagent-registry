@@ -5,15 +5,25 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
-import { PRESETS_CHANNEL, PRESETS_ENDPOINT_PREFIX, type PresetReply } from '../preset-contract.ts'
+import { PRESETS_CHANNEL, PRESETS_ENDPOINT_PREFIX, type PresetReply, type PresetsEndpoint } from '../preset-contract.ts'
 import { PresetsPage } from './PresetsPage.tsx'
-import { PresetsController, type PresetsClient } from './presets-state.ts'
+import { PresetsController, type CatalogRpc, type PresetsClient } from './presets-state.ts'
 
 // Supplied by build-client.mjs inside the ModuleLoader factory, never a global stylesheet.
 declare const __PRESETS_CSS__: string
 export const PANEL_ID = 'subagent-presets' as MainPanelId
 export const PANEL_LABEL = '子智能体'
-export const inject = ['slots', 'layout', 'connection', 'remote', 'remote.session']
+// Requiring either spelling of the session service would block some hosts from mounting.
+export const inject = ['slots', 'layout', 'connection', 'remote']
+
+function requestCatalog(ctx: Context) {
+  // 0.4 changed Cordis keys to colon notation; 0.3 moved the RPC out of session.
+  const models = (ctx.get('remote:models') ?? ctx.get('remote.models')) as { catalog?: CatalogRpc } | undefined
+  if (typeof models?.catalog === 'function') return models.catalog()
+  const session = (ctx.get('remote:session') ?? ctx.get('remote.session')) as { modelCatalog?: CatalogRpc } | undefined
+  if (typeof session?.modelCatalog === 'function') return session.modelCatalog()
+  throw new Error('Model catalog service unavailable')
+}
 
 export function SubagentIcon({ size }: { size?: number }) {
   const edge = typeof size === 'number' && size > 0 ? size : 16
@@ -41,13 +51,13 @@ export function SubagentIcon({ size }: { size?: number }) {
 
 export function apply(ctx: Context & { readonly connection: ConnectionHandle }): void {
   const client: PresetsClient = {
-    async call<T>(endpoint: 'list' | 'save' | 'remove' | 'toggle', payload: unknown): Promise<PresetReply<T>> {
+    async call<T>(endpoint: PresetsEndpoint, payload: unknown): Promise<PresetReply<T>> {
       const result = await ctx.connection.rpc.call(PRESETS_CHANNEL, `${PRESETS_ENDPOINT_PREFIX}${endpoint}`, payload)
       if (!result.ok) throw new Error(result.error.message)
       return result.value as PresetReply<T>
     },
     async models() {
-      const result = await ctx.remote.session.modelCatalog()
+      const result = await requestCatalog(ctx)
       if (!result.ok) throw new Error(result.error.message)
       return result.value
     },

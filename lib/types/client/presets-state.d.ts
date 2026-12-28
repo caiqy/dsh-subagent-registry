@@ -1,5 +1,14 @@
 import { type Language, type PresetEntry, type PresetFields, type PresetKey, type PresetList, type PresetReply, type SavePreset } from '../preset-contract.ts';
-import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types';
+import type { Dashboard, DashboardWorkspace, PresetsEndpoint } from '../preset-contract.ts';
+import { type PolicyDraft } from './collaboration-state.ts';
+import type { TypertRemoteMap } from '@deepseek-ai/dsh-typert-protocol';
+type CatalogKey = Extract<keyof TypertRemoteMap, 'models/catalog' | 'session/modelCatalog'>;
+export type CatalogRpc = TypertRemoteMap[CatalogKey];
+type ModelCatalog = Extract<Awaited<ReturnType<CatalogRpc>>, {
+    ok: true;
+}>['value'];
+export type ModelProviderGroup = ModelCatalog['groups'][number];
+export type ModelCatalogModel = ModelProviderGroup['models'][number];
 export type DraftMode = 'create' | 'copy' | 'edit' | 'repair';
 export interface Draft {
     mode: DraftMode;
@@ -26,6 +35,16 @@ export type Confirmation = {
     request: SavePreset;
 };
 export interface PresetsSnapshot {
+    section?: 'presets' | 'policy' | 'runs';
+    policy?: PolicyDraft;
+    policyFailure?: Failure;
+    policyDirty?: boolean;
+    policySaved?: boolean;
+    workspaces?: DashboardWorkspace[];
+    workspaceId?: string;
+    dashboard?: Dashboard;
+    runsFailure?: Failure;
+    runsLoading?: boolean;
     status: 'idle' | 'loading' | 'ready' | 'error';
     list?: PresetList;
     draft?: Draft;
@@ -41,7 +60,7 @@ export interface PresetsSnapshot {
     language?: Language;
 }
 export interface PresetsClient {
-    call<T>(endpoint: 'list' | 'save' | 'remove' | 'toggle', payload: unknown): Promise<PresetReply<T>>;
+    call<T>(endpoint: PresetsEndpoint, payload: unknown): Promise<PresetReply<T>>;
     models(): Promise<ModelCatalog>;
 }
 export declare function saveRequest(draft: Draft): SavePreset;
@@ -51,6 +70,7 @@ export declare class PresetsController {
     private snapshot;
     private readonly listeners;
     private disposed;
+    private generation;
     private loading?;
     private catalogLoading?;
     private toggling;
@@ -62,6 +82,11 @@ export declare class PresetsController {
     private publish;
     /** Opening refreshes the roster without replacing an in-progress draft or its revision. */
     open(): void;
+    selectSection(section: NonNullable<PresetsSnapshot['section']>): Promise<void>;
+    clearRuns(): void;
+    showRuns(workspaceId?: string): Promise<void>;
+    changePolicy(policy: PolicyDraft): void;
+    editPolicy(save?: boolean): Promise<void>;
     load(): Promise<void>;
     private fetchList;
     loadModels(): Promise<void>;

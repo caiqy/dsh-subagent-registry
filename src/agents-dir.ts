@@ -6,16 +6,12 @@
  * markdown body that doubles as the agent's system prompt:
  *
  *   ---
- *   name: workhorse
- *   display_name: 牛马狗
- *   description: "牛马狗：干活的主力……"
- *   model: opencode-go/deepseek-v4-flash
- *   thinking: high
- *   deep: 1
- *   background: true
- *   maxRounds: 60
+ *   name: analyst
+ *   display_name: 技术分析师
+ *   description: "只读追踪异常路径，给出证据和验证步骤。"
+ *   deep: 0
  *   ---
- *   You are 牛马狗 …
+ *   你是技术分析师。沿调用链定位行为首次偏离预期的位置。
  *
  * Frontmatter keys are parsed loosely (`key: value`, optional surrounding
  * quotes); `name` is required, `description` feeds the tool roster, `model`

@@ -36,7 +36,12 @@ import { SubagentError, finalAssistantOutput } from '@deepseek-ai/dsh-subagent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { listAgentFiles } from './agents-dir.ts'
-import { listDirectChildren } from './host-compat.ts'
+import { listDirectChildren, reserveChildComposition, releaseChildComposition } from './host-compat.ts'
+import { begin, lookup, statusFor, tokenWindow, updateRun } from './run-ledger.ts'
+import { runOwner } from './workspace-scope.ts'
+import { restoreRole } from './binding.ts'
+import { checkRoute } from './route-check.ts'
+import { guardFailure } from './guard.ts'
 import {
   accountingTurnEnd,
   readStoredEvents,
@@ -44,7 +49,8 @@ import {
   type ChildListEntry,
   type MinimalSessionEvent,
 } from './resume.ts'
-import { isAgentDisabled, loadAgent, stopReasonError, textOf, type DisabledAgentsInput } from './tool-run-agent.ts'
+import { isAgentDisabled, loadAgent, type DisabledAgentsInput } from './tool-run-agent.ts'
+import { boundedOutput, failureText, textOf } from './run-output.ts'
 
 // ---------------------------------------------------------------------------
 // Dispatch-mode decision (pure)
@@ -155,12 +161,19 @@ async function readEventsAfter(
   ctx: Context,
   childId: SessionId,
   boundary: number,
+  observed: WeakMap<LiveSessionLike, number>,
   signal?: AbortSignal,
 ): Promise<readonly MinimalSessionEvent[]> {
   const live = getLiveSession(ctx, childId)
   if (live !== undefined) {
     try {
-      return live.snapshotEvents(boundary)
+      // Receipt matching needs the full inbox history, but an unchanged live
+      // log cannot contain a new reply. Never cache failures or cold reads.
+      const seq = live.seq
+      if (observed.get(live) === seq) return []
+      const events = live.snapshotEvents(boundary)
+      observed.set(live, seq)
+      return events
     } catch {
       // Fall through to persistence: the child may have left the registry.
     }
@@ -173,6 +186,16 @@ async function readEventsAfter(
 export interface ChildReply {
   readonly output: readonly ContentBlock[]
   readonly stopReason: string
+  readonly tokens?: number
+  readonly tokenEvents?: [number, number][]
+  readonly endTime?: number
+}
+
+/** Share exactly one accounting window between synchronous and late receipts. */
+export function receiptSummary(reply: ChildReply, startedAt: number) {
+  const durationMs = reply.endTime !== undefined && reply.endTime >= startedAt ? reply.endTime - startedAt : undefined
+  return { status: statusFor(reply.stopReason), result: `${reply.stopReason}: ${reply.output.length} output block(s)`,
+    durationMs, tokens: reply.tokens, tokenEvents: reply.tokenEvents }
 }
 
 /** Abortable sleep: resolves early on abort; the loop re-checks the signal. */
@@ -186,7 +209,8 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /** Reconstruct inbox claims to identify the turn that consumed this exact delivery. */
-function messageReply(events: readonly MinimalSessionEvent[], messageId: unknown, boundary: number): ChildReply | undefined {
+export function messageReply(events: readonly MinimalSessionEvent[], messageId: unknown, boundary: number,
+  onProgress?: (output: readonly ContentBlock[]) => void): ChildReply | undefined {
   const inbox: Record<'next-turn' | 'next-step', { id: unknown }[]> = { 'next-turn': [], 'next-step': [] }
   let open: number | undefined
   let consumedTurn: number | undefined
@@ -221,10 +245,14 @@ function messageReply(events: readonly MinimalSessionEvent[], messageId: unknown
     if (event.type === 'turn/end') {
       if (consumedTurn === event.data.turn && i >= boundary) return {
         output: finalAssistantOutput(log.slice(consumedAt, i + 1)) ?? [],
+        ...tokenWindow(log.slice(consumedAt, i + 1), consumedAt), endTime: event.time,
         stopReason: toStopReason(event.data.reason.kind),
       }
       if (open === event.data.turn) open = undefined
     }
+  }
+  if (!canceled && consumedTurn !== undefined && consumedTurn === open && onProgress) {
+    onProgress(finalAssistantOutput(log.slice(consumedAt)) ?? [])
   }
   return canceled ? { output: [], stopReason: 'aborted' } : undefined
 }
@@ -250,10 +278,11 @@ export async function waitForChildReply(input: {
 }): Promise<ChildReply | undefined> {
   const pollMs = input.pollMs ?? 300
   const deadline = input.timeoutMs !== undefined ? Date.now() + input.timeoutMs : undefined
+  const observed = new WeakMap<LiveSessionLike, number>()
   while (true) {
     input.signal.throwIfAborted()
     const events = await readEventsAfter(input.ctx, input.childId,
-      input.messageId === undefined ? input.boundary : 0, input.signal)
+      input.messageId === undefined ? input.boundary : 0, observed, input.signal)
     if (input.messageId !== undefined) {
       const reply = messageReply(events, input.messageId, input.boundary)
       if (reply !== undefined) return reply
@@ -266,8 +295,9 @@ export async function waitForChildReply(input: {
         stopReason: toStopReason(typeof kind === 'string' ? kind : undefined),
       }
     }
-    if (deadline !== undefined && Date.now() >= deadline) return undefined
-    await sleep(pollMs, input.signal)
+    const remaining = deadline === undefined ? Infinity : deadline - Date.now()
+    if (remaining <= 0) return undefined
+    await sleep(Math.min(pollMs, remaining), input.signal)
   }
 }
 
@@ -277,6 +307,8 @@ export async function waitForChildReply(input: {
 
 /** Config of the follow-up tool (a subset of the plugin Config schema). */
 export interface AskAgentConfig {
+  provider?: string
+  leafDenyTools?: readonly string[]
   agentsDir: string
   toolName: string
   /** The `use_agent` tool name, referenced in guidance text. */
@@ -284,11 +316,7 @@ export interface AskAgentConfig {
   /** Poll cadence override (ms) for tests. */
   pollMs?: number
   /**
-   * The `disabledAgents` roster toggle (same filter the dispatch tool
-   * applies): disabled names vanish from the description's name list, and an
-   * execute-time re-check refuses to address them by name. Addressing by the
-   * raw `agent_id` of an already-dispatched background run stays allowed —
-   * the toggle governs the roster, not live children.
+   * Disabled roles cannot be addressed by name or durable ID.
    */
   disabledAgents?: DisabledAgentsInput
 }
@@ -302,18 +330,18 @@ export function askAgentTool(ctx: Context, cfg: AskAgentConfig) {
   const dispatchTool = cfg.dispatchToolName ?? 'use_agent'
   const { agents, broken } = listAgentFiles(cfg.agentsDir)
   const visible = agents.filter((agent) => !isAgentDisabled(agent.meta.name, cfg.disabledAgents))
-  const nameList = visible.map((agent) => agent.meta.name).join(', ')
-  const brokenNote = broken.length > 0 ? ` (unparsable agents excluded: ${broken.map((b) => b.path).join(', ')})` : ''
+  const nameList = visible.map((agent) => agent.meta.name).join(', ').slice(0, 2048)
+  const brokenNote = broken.length > 0 ? ` (${broken.length} unparsable agents excluded)` : ''
 
   const description =
     `Send a follow-up message to a background custom agent and WAIT for its reply. ` +
-    `Targets are agents previously dispatched with ${dispatchTool} in background mode; ` +
-    `address one by its agent name (${nameList || 'none defined'}${brokenNote}) or by the exact ` +
-    `subagent id the dispatch returned. A mid-turn agent takes the message at its nearest ` +
+    `Targets must already be running or stored background instances of this registry; ` +
+    `prefer agent_id from the dispatch to target an exact run. An agent name ` +
+    `(${nameList || 'none defined'}${brokenNote}) must identify one background instance; otherwise use agent_id. ` +
+    `A mid-turn agent takes the message at its nearest ` +
     `step boundary; a finished agent's durable session resumes and the message starts a new ` +
     `turn. This call blocks until the agent's turn ends and returns its reply text, with a ` +
-    `status line when the turn ended abnormally. For fire-and-forget steering without a ` +
-    `reply, use the base send_message tool instead.`
+    `status line when the turn ended abnormally.`
 
   return defineTool({
     name: cfg.toolName,
@@ -343,6 +371,8 @@ export function askAgentTool(ctx: Context, cfg: AskAgentConfig) {
         additionalProperties: false,
         properties: {
           kind: { type: 'string', required: true, const: 'agent-reply' },
+          subagentId: { type: 'string' },
+          messageId: { type: 'string' },
           output: { type: 'array', required: true, items: { type: 'json' } },
         },
       },
@@ -365,12 +395,9 @@ export function askAgentTool(ctx: Context, cfg: AskAgentConfig) {
         )
       }
 
-      let childId: SessionId
-      if (hasId) {
-        childId = (args.agent_id as string) as unknown as SessionId
-      } else {
-        const available = visible.map((agent) => agent.meta.name)
-        const agent = loadAgent(cfg.agentsDir, args.agent as string, available)
+      const name = hasName ? args.agent : undefined
+      if (name) {
+        loadAgent(cfg.agentsDir, name, visible.map(a => a.meta.name))
         // Same live toggle re-check the dispatch tool applies: the
         // description's name list may lag a hot-swap of disabledAgents.
         if (isAgentDisabled(args.agent as string, cfg.disabledAgents)) {
@@ -379,30 +406,24 @@ export function askAgentTool(ctx: Context, cfg: AskAgentConfig) {
             `(roster toggle) — enable it via the /registry-config command or the plugin entry config`,
           )
         }
-        const labels = [...new Set([agent.meta.displayName ?? agent.meta.name, agent.meta.name])]
-        let entries: readonly ChildListEntry[]
-        try {
-          entries = await listDirectChildren(ctx, parent.id, exec.signal)
-        } catch (error) {
-          throw new Error(
-            `${cfg.toolName}: cannot enumerate this conversation's subagent children (${String(error)}) — ` +
-            `if you have the agent's durable id from its dispatch, pass agent_id instead`,
-          )
-        }
-        const candidate = pickLatestContinuableChild(entries, labels)
-        if (candidate === undefined) {
-          throw new Error(
-            `${cfg.toolName}: no background run of agent "${args.agent}" was found in this conversation — ` +
-            `dispatch one with ${dispatchTool}(agent: "${args.agent}", ..., background: true) first, ` +
-            `or address an earlier run by its subagent id`,
-          )
-        }
-        childId = candidate.id as SessionId
       }
-
-      // Capture the reply boundary BEFORE delivery: the offset the reply turn
-      // must exceed. Unknowable (bare deployment) → deliver without waiting.
+      const entries = await listDirectChildren(ctx, parent.id, exec.signal)
+      const matches = entries.filter(e => {
+        if (e.mode !== 'continuable') return false
+        if (!name) return e.id === args.agent_id
+        const binding = lookup(cfg.agentsDir, String(e.id))
+        return binding?.background && binding.parentId === parent.id && binding.role === name
+      })
+      if (!matches.length) throw new Error(name ? `no background run of agent "${name}" was found in this conversation`
+        : 'Unknown or non-owned instance; only background dispatches accept follow-ups')
+      if (matches.length > 1) throw new Error(`Ambiguous agent; choose agent_id from: ${matches.map(e => e.id).join(', ')}`)
+      const childId = matches[0].id as SessionId
+      const role = restoreRole(ctx, { agentsDir: cfg.agentsDir, toolName: dispatchTool, askToolName: cfg.toolName,
+        provider: cfg.provider ?? 'spawn', disabledAgents: cfg.disabledAgents, leafDenyTools: cfg.leafDenyTools }, parent, childId, name, (exec as { toolStep?: unknown }).toolStep)
+      await checkRoute(ctx, role.runtime, exec.signal)
       const boundary = await childEventBoundary(ctx, childId, exec.signal)
+      const key = begin(cfg.agentsDir, runOwner(ctx, parent), childId, role.agent.meta.name, role.version, true, boundary ?? 0)
+      if (typeof ctx.subagents.startActivation === 'function') reserveChildComposition(childId, parent.id, role.composition)
       let messageId: unknown
       try {
         messageId = await ctx.subagents.sendMessage(
@@ -412,6 +433,7 @@ export function askAgentTool(ctx: Context, cfg: AskAgentConfig) {
           { signal: exec.signal },
         )
       } catch (error) {
+        updateRun(cfg.agentsDir, childId, { status: 'failed' }, key)
         if (error instanceof SubagentError && error.code === 'NOT_RESUMABLE') {
           throw new Error(
             `${cfg.toolName}: subagent ${String(childId)} is not continuable — only background dispatches ` +
@@ -421,6 +443,17 @@ export function askAgentTool(ctx: Context, cfg: AskAgentConfig) {
           )
         }
         throw error
+      } finally {
+        releaseChildComposition(childId)
+      }
+      const receiptId = String(messageId)
+      const replyOutput = (blocks: readonly ContentBlock[], failure?: string) => ({ kind: 'agent-reply' as const,
+        subagentId: String(childId), messageId: receiptId,
+        output: failure
+          ? [{ type: 'text', text: failureText(failure, `follow-up to subagent ${childId}`, childId, blocks, undefined, receiptId) }]
+          : boundedOutput(blocks, childId, receiptId) })
+      try { updateRun(cfg.agentsDir, childId, { receiptId, status: 'received' }, key) } catch (cause) {
+        throw new Error(`Message ${receiptId} delivered to ${childId}. Cannot record receipt; do not resend.`, { cause })
       }
       if (boundary === undefined) {
         return replyOutput([
@@ -451,20 +484,14 @@ export function askAgentTool(ctx: Context, cfg: AskAgentConfig) {
             text:
               `Message delivered to subagent ${String(childId)} (message ${String(messageId)}), ` +
               'but no reply turn completed within the wait budget — the agent may still be working. ' +
-              'Call again later, or collect the outcome from the settlement notice.',
+              'Do not resend the message. Wait for the settlement notice or agent message.',
           },
         ])
       }
-      if (reply.stopReason !== 'completed') {
-        const text = textOf(reply.output as unknown as readonly unknown[])
-        const headline = `${stopReasonError(reply.stopReason)} (follow-up to subagent ${String(childId)})`
-        return replyOutput([
-          {
-            type: 'text',
-            text: text.length === 0 ? headline : `${headline}\nPartial output before the turn ended:\n${text}`,
-          },
-        ])
-      }
+      const activation = lookup(cfg.agentsDir, childId)?.rows.find(row => row.key === key)
+      if (activation) updateRun(cfg.agentsDir, childId, receiptSummary(reply, activation.startedAt), key)
+      if (guardFailure(role.guard)) throw new Error(guardFailure(role.guard))
+      if (reply.stopReason !== 'completed') return replyOutput(reply.output, reply.stopReason)
       if (reply.output.length === 0) {
         return replyOutput([
           { type: 'text', text: `Subagent ${String(childId)} acknowledged the message but produced no text output.` },
@@ -473,12 +500,4 @@ export function askAgentTool(ctx: Context, cfg: AskAgentConfig) {
       return replyOutput(reply.output)
     },
   })
-}
-
-/** Wrap reply blocks into the tool's output contract. */
-function replyOutput(blocks: readonly ContentBlock[]): { kind: 'agent-reply'; output: JsonValue[] } {
-  return {
-    kind: 'agent-reply',
-    output: blocks as unknown as JsonValue[],
-  }
 }

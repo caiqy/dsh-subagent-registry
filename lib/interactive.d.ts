@@ -84,7 +84,20 @@ export declare function childEventBoundary(ctx: Context, childId: SessionId, sig
 export interface ChildReply {
     readonly output: readonly ContentBlock[];
     readonly stopReason: string;
+    readonly tokens?: number;
+    readonly tokenEvents?: [number, number][];
+    readonly endTime?: number;
 }
+/** Share exactly one accounting window between synchronous and late receipts. */
+export declare function receiptSummary(reply: ChildReply, startedAt: number): {
+    status: "completed" | "received" | "running" | "partial" | "interrupted" | "cancelled" | "failed" | "unknown";
+    result: string;
+    durationMs: number | undefined;
+    tokens: number | undefined;
+    tokenEvents: [number, number][] | undefined;
+};
+/** Reconstruct inbox claims to identify the turn that consumed this exact delivery. */
+export declare function messageReply(events: readonly MinimalSessionEvent[], messageId: unknown, boundary: number, onProgress?: (output: readonly ContentBlock[]) => void): ChildReply | undefined;
 /**
  * Wait for the child's next accounting turn after `boundary` and return its
  * outcome. A steer into a running turn and a fresh turn on a resumed child
@@ -106,6 +119,8 @@ export declare function waitForChildReply(input: {
 }): Promise<ChildReply | undefined>;
 /** Config of the follow-up tool (a subset of the plugin Config schema). */
 export interface AskAgentConfig {
+    provider?: string;
+    leafDenyTools?: readonly string[];
     agentsDir: string;
     toolName: string;
     /** The `use_agent` tool name, referenced in guidance text. */
@@ -113,11 +128,7 @@ export interface AskAgentConfig {
     /** Poll cadence override (ms) for tests. */
     pollMs?: number;
     /**
-     * The `disabledAgents` roster toggle (same filter the dispatch tool
-     * applies): disabled names vanish from the description's name list, and an
-     * execute-time re-check refuses to address them by name. Addressing by the
-     * raw `agent_id` of an already-dispatched background run stays allowed —
-     * the toggle governs the roster, not live children.
+     * Disabled roles cannot be addressed by name or durable ID.
      */
     disabledAgents?: DisabledAgentsInput;
 }

@@ -750,7 +750,9 @@ writeFileSync(
 )
 
 /** Fake ctx for the tool: resume seams + a scripted fresh-dispatch seam. */
+import { seedBinding } from './seed-binding.mjs'
 function toolCtx({ children = [], events = {}, resume } = {}) {
+  for (const child of children) seedBinding(AGENTS_DIR, DRIVE_PARENT, child.id, 'workhorse')
   const started = []
   return {
     started,

@@ -50,10 +50,9 @@ export declare const inject: string[];
  * (default: all agent-spawning tools in the dsh base distribution plus
  * `toolName` itself), `resume` selects when `use_agent` continues a
  * prior interrupted run of the same agent (default `auto`), and
- * `language` selects the UI/skill/seed language (`zh` Chinese default,
- * `en`, `ru`): the bundled skill body and its model-facing routing
- * description, the web panel texts and the agent templates seeded on
- * first install all follow it. `disabledAgents` is a volatile roster filter.
+ * `language` selects the UI and bundled skill language (`zh` by default,
+ * `en`, `ru`). The bundled agent roster is always Chinese.
+ * `disabledAgents` is a volatile roster filter.
  */
 export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     agentsDir: z<string, string, "defined">;

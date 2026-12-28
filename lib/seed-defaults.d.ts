@@ -1,30 +1,13 @@
 /**
- * One-time seeding of the bundled default agent roster into the agents
- * directory. A fresh install starts with a usable roster (workhorse /
- * oldfox / rubber-duck) instead of an empty `use_agent` tool.
- *
- * Semantics (mirrors the legacy-layout migration in ./agents-dir.ts): the
- * seed runs only while the target directory holds NO agents — the first
- * non-empty state, however it came about (user files, restored backups),
- * marks the directory as user-owned. Consequences: an existing file is
- * never overwritten, and a deleted default stays deleted. Reruns are
- * no-ops.
- *
- * The templates are language-specific: `templates/agents/<language>/`
- * (zh is the Chinese default set, en the English translation, ru the
- * Russian one). The language is fixed at first seeding time only — the
- * seeded files are never rewritten by a later language change.
+ * Seed the Chinese development roles independently of UI language when
+ * the directory has no Markdown files. Existing rosters, including older
+ * defaults and files awaiting repair, are user-owned. Removing the last
+ * file makes the directory eligible again on the next mount.
  *
  * @module seed-defaults
  */
-import type { Language } from './preset-contract.ts';
-/**
- * The package-shipped default roster for one language
- * (`<package root>/templates/agents/<language>`), resolved relative to the
- * compiled file so it works from any cwd. The `templates` directory ships
- * in the npm `files` list.
- */
-export declare function bundledAgentsTemplatesDir(language?: Language): string;
+/** Resolve the single bundled roster relative to the compiled module. */
+export declare function bundledAgentsTemplatesDir(): string;
 /**
  * Copy every parseable bundled template into `targetDir` (under the
  * template's frontmatter `name`, keeping the file byte-for-byte). One-time:
@@ -33,7 +16,7 @@ export declare function bundledAgentsTemplatesDir(language?: Language): string;
  * cheap (a handful of small files) so `apply` can run it before the
  * `use_agent` tool builds its roster.
  */
-export declare function seedBundledAgents(targetDir: string, language?: Language, sourceDir?: string): {
+export declare function seedBundledAgents(targetDir: string, sourceDir?: string): {
     seeded: number;
     errors: Array<{
         file: string;

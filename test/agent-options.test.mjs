@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildStartRequest, runAgentTool } from '../lib/tool-run-agent.js'
 import { foregroundLabel } from '../lib/resume.js'
+import { agentResultTool } from '../lib/result-tool.js'
 
 // Hermetic model-profile environment: `composeAgentRuntime` (inside the tool
 // execute) reads `$DSH_HOME/model-profiles.json` and walks `.dsh-profile`
@@ -47,7 +48,9 @@ const PARENT = { id: 'session-parent', options: {}, session: { header: { delegat
 const EXEC = { agent: PARENT, signal: new AbortController().signal }
 
 /** Fake ctx for the tool: resume seams + a scripted fresh-dispatch seam. */
+import { seedBinding } from './seed-binding.mjs'
 function toolCtx({ children = [], events = {}, resume, start } = {}) {
+  for (const child of children) seedBinding(AGENTS_DIR, PARENT, child.id, 'thinker')
   const started = []
   let freshSeq = 0
   return {
@@ -234,6 +237,47 @@ function fakeResumeBackend(prior, scriptTurn) {
     'failed run surfaces as a tool error',
   )
   console.log('PASS failed fresh run: error surfaced to the caller')
+}
+
+// A locator must page the unprefixed output, including when cleanup also fails.
+{
+  const body = 'x'.repeat(11800) + 'TAIL' + 'y'.repeat(197)
+  const output = [{ type: 'text', text: body }]
+  for (const resumed of [false, true]) for (const badCleanup of [false, true]) {
+    const id = `long-${resumed}-${badCleanup}`
+    const log = resumed ? [...ERROR_LOG] : []
+    const children = [{ id, createdAt: 1, mode: 'one-shot', label: 'thinker' }]
+    const append = events => {
+      events.push(ev('turn/start', { turn: 2 }), ev('step/start', { turn: 2, step: 0 }),
+        ev('assistant/message', { message: { role: 'assistant', content: output }, stream: [] }),
+        ev('turn/end', { turn: 2, reason: { kind: 'max-tokens', error: { message: 'detail' } } }))
+      if (events !== log) log.push(...events.slice(ERROR_LOG.length))
+    }
+    const backend = fakeResumeBackend(log, append)
+    let disposed = 0
+    async function dispose() { disposed++; if (badCleanup) throw new Error('cleanup error') }
+    const ctx = toolCtx({ children, events: { [id]: log },
+      resume: async options => ({ ...await backend.resume(options), dispose }),
+      start: () => {
+        append(log)
+        return { childId: id, result: Promise.resolve({ stopReason: 'max-tokens', output, diagnostic: 'detail' }), dispose }
+      },
+    })
+    const tool = runAgentTool(ctx, { agentsDir: AGENTS_DIR, provider: 'spawn', toolName: 'use_agent' })
+    await assert.rejects(tool.execute({ agent: 'thinker', prompt: 'go', ...(resumed ? { resume: true } : { fresh: true }) }, EXEC), error => {
+      assert.match(error.message, /token limit/)
+      assert.match(error.message, /Child diagnostic: detail/)
+      assert.ok(error.message.includes('x'.repeat(11800) + `… [truncated; instance ${id}, offset 11800]`))
+      assert.ok(!error.message.includes('TAIL') && error.message.length < 12200)
+      if (badCleanup) assert.match(error.message, /cleanup error/)
+      return true
+    })
+    assert.equal(disposed, 1)
+    assert.equal(ctx.started.length, resumed ? 0 : 1)
+    const page = await agentResultTool(ctx, AGENTS_DIR).execute({ agent_id: id, offset: 11800 }, EXEC)
+    assert.equal(page.text, body.slice(11800))
+  }
+  console.log('PASS fresh and resumed 12001-character failure: bounded preview, paged tail, diagnostic and cleanup')
 }
 
 // Foreground cancellation after activation acquisition releases the handle once.

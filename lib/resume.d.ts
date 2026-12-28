@@ -1,9 +1,10 @@
 /** Foreground recall, with managed fresh dispatch and a scoped cold-resume driver. */
 import type { Context } from '@deepseek-ai/cordis';
-import type { ContentBlock } from '@deepseek-ai/dsh-llm';
+import type { ContentBlock } from '@deepseek-ai/dsh-llm/types';
 import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent';
 import type { SessionId } from '@deepseek-ai/dsh-session';
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools';
+import { type GuardPlan } from './guard.ts';
 import { type DirectChildEntry } from './host-compat.ts';
 import { type SubagentStopReason } from '@deepseek-ai/dsh-subagent';
 /**
@@ -23,7 +24,7 @@ export interface RegistryNoticeMessageSource {
     /** One-line account of what this plugin did, ellipsized to the bound. */
     readonly summary: string;
 }
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
     interface MessageSourceMap {
         'dsh-subagent-registry': RegistryNoticeMessageSource;
     }
@@ -153,11 +154,13 @@ export interface ResumableRun {
     readonly childId: SessionId;
     readonly mode?: 'one-shot' | 'continuable';
     readonly classification: PriorRunClassification;
+    readonly boundary?: number;
 }
 /** Select the latest foreground run; unreadable or busy candidates must not create duplicate work. */
-export declare function findResumableRun(ctx: Context, parent: Pick<Agent, 'id'>, label: string, signal?: AbortSignal): Promise<ResumableRun | undefined>;
+export declare function findResumableRun(ctx: Context, parent: Pick<Agent, 'id'>, label: string, signal?: AbortSignal, matches?: (entry: ChildListEntry) => boolean | undefined): Promise<ResumableRun | undefined>;
 /** Inputs of the resume driver. */
 export interface ResumeDriveInput {
+    readonly guard?: GuardPlan;
     /** Plugin context; used for `ctx.agents.resume`. */
     readonly ctx: Context;
     /** The delegating parent (composition and depth source). */
@@ -181,5 +184,6 @@ export interface ResumeDriveInput {
 export interface ResumedRunResult {
     readonly output: readonly ContentBlock[];
     readonly stopReason: SubagentStopReason;
+    readonly diagnostic?: string;
 }
 export declare function driveResumedRun(input: ResumeDriveInput): Promise<ResumedRunResult>;

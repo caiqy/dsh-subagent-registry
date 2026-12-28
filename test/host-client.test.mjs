@@ -17,14 +17,17 @@ const exports = bootstrap.factory(() => { throw new Error('unexpected modules bo
 runInNewContext(readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'), globals)
 assert.equal(target.pendingQueue.length, 1)
 assert.equal(target.pendingQueue[0].id, metadata.name)
+const singletons = { react: React, 'react/jsx-runtime': jsx, '@deepseek-ai/dsh-client-ui-primitives': { Button: 'FixtureButton', Input: 'FixtureInput', Modal: 'FixtureModal', Switch: 'FixtureSwitch' } }
 const system = exports.createClientModuleSystem(target, { id: bootstrap.id, exports }, {
   boot: { rev: 'fixture', entries: [{ id: metadata.name, url: '/client.js', rev: 'fixture', ...metadata.dsh.client }], batches: [{ phase: 'application', url: '/client.js', rev: 'fixture', entries: [metadata.name] }] },
-  staticModules: { react: React, 'react/jsx-runtime': jsx, '@deepseek-ai/dsh-client-ui-primitives': { Button: 'FixtureButton', Input: 'FixtureInput', Modal: 'FixtureModal', Switch: 'FixtureSwitch' } },
+  // 0.3 receives loader registrations rather than a table of materialized exports.
+  staticModules: modulesMetadata.version.startsWith('0.2.') ? singletons
+    : Object.entries(singletons).map(([id, value]) => ({ id, factory: () => value })),
   loadBundle() { throw new Error('preloaded factory must not require another transport') },
 })
 const plugin = await system.import(metadata.name)
 assert.equal(typeof plugin.apply, 'function')
-assert.deepEqual(Array.from(plugin.inject), ['slots', 'layout', 'connection', 'remote', 'remote.session'])
+assert.deepEqual(Array.from(plugin.inject), ['slots', 'layout', 'connection', 'remote'], 'no version-specific catalog service may gate mounting')
 assert.equal(await system.import(metadata.name), plugin, 'materialization is memoized')
 const edges = system.loadCache.get(metadata.name).edges
 assert(edges.has('react') && edges.has('react/jsx-runtime') && edges.has('@deepseek-ai/dsh-client-ui-primitives'))

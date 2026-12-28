@@ -1,13 +1,15 @@
 // Modified by caiqy: selectively integrated upstream v0.20.0 compatibility and roster controls; no PTC or new presets.
 /** Foreground recall, with managed fresh dispatch and a scoped cold-resume driver. */
 
+import { failureText } from './run-output.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import type { ContentBlock } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock } from '@deepseek-ai/dsh-llm/types'
 import { foldConsumedWork } from '@deepseek-ai/dsh-agent'
 import type { Agent, AgentOptions, ResumeAgentOptions } from '@deepseek-ai/dsh-agent'
 import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools'
+import { installGuard, type GuardPlan } from './guard.ts'
 import { createLegacyDescendantJoin, drainRunDescendants, listDirectChildren, nativeChildWorkJoinRoot, waitForChildWork, type DirectChildEntry } from './host-compat.ts'
 import {
   applyChildComposition,
@@ -39,7 +41,7 @@ export interface RegistryNoticeMessageSource {
   readonly summary: string
 }
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'dsh-subagent-registry': RegistryNoticeMessageSource
   }
@@ -310,6 +312,7 @@ export interface ResumableRun {
   readonly childId: SessionId
   readonly mode?: 'one-shot' | 'continuable'
   readonly classification: PriorRunClassification
+  readonly boundary?: number
 }
 
 /** Select the latest foreground run; unreadable or busy candidates must not create duplicate work. */
@@ -318,10 +321,11 @@ export async function findResumableRun(
   parent: Pick<Agent, 'id'>,
   label: string,
   signal?: AbortSignal,
+  matches?: (entry: ChildListEntry) => boolean | undefined,
 ): Promise<ResumableRun | undefined> {
   signal?.throwIfAborted()
   const entries = await listDirectChildren(ctx, parent.id, signal)
-  const candidate = pickLatestLabeledChild(entries, label)
+  const candidate = entries.findLast(entry => matches?.(entry) ?? (pickLatestLabeledChild([entry], label) !== undefined))
   if (candidate === undefined) return undefined
   // Read the live agent registry without a hard dependency (a bare context —
   // tests, exotic deployments — may omit the service).
@@ -333,7 +337,7 @@ export async function findResumableRun(
   if (events === undefined) throw new Error('cannot inspect the prior subagent run; pass fresh=true to start a new run')
   const classification = classifyPriorRun(events)
   if (classification.status !== 'resumable') return undefined
-  return { childId: candidate.id as SessionId, mode: candidate.mode as 'one-shot' | 'continuable', classification }
+  return { childId: candidate.id as SessionId, mode: candidate.mode as 'one-shot' | 'continuable', classification, boundary: events.length }
 }
 
 // ---------------------------------------------------------------------------
@@ -342,6 +346,7 @@ export async function findResumableRun(
 
 /** Inputs of the resume driver. */
 export interface ResumeDriveInput {
+  readonly guard?: GuardPlan
   /** Plugin context; used for `ctx.agents.resume`. */
   readonly ctx: Context
   /** The delegating parent (composition and depth source). */
@@ -366,6 +371,7 @@ export interface ResumeDriveInput {
 export interface ResumedRunResult {
   readonly output: readonly ContentBlock[]
   readonly stopReason: SubagentStopReason
+  readonly diagnostic?: string
 }
 
 /**
@@ -414,6 +420,7 @@ async function driveLegacyResume(input: ResumeDriveInput): Promise<ResumedRunRes
       // one-shot descriptor keeps no persona, so re-apply exactly what a
       // fresh dispatch would (persona section + leaf tool scoping).
       applyChildComposition(childCtx, parent, { persona: input.persona, toolFilter: input.toolFilter })
+      if (input.guard) installGuard(child, input.guard)
       return { commit() {
         signal.throwIfAborted()
         if (ctx.agents.get(parent.id) !== parent) throw new Error('resume requires the exact live parent')
@@ -487,10 +494,13 @@ async function driveLegacyResume(input: ResumeDriveInput): Promise<ResumedRunRes
     }
     const own = child.session.snapshotEvents(boundary)
     const output = finalAssistantOutput(own) ?? []
-    const recorded = toStopReason(turnEndKind(accountingTurnEnd(own)))
+    const end = accountingTurnEnd(own)
+    const recorded = toStopReason(turnEndKind(end))
+    const diagnostic = (end?.data as { reason?: { error?: { message?: string } } } | undefined)?.reason?.error?.message
     outcome = {
       output,
       stopReason: flags.cancelled ? 'aborted' : recorded,
+      ...(diagnostic && { diagnostic }),
     }
   } catch (error) {
     // A failed drive still disposes; a disposal failure never masks it.
@@ -507,6 +517,10 @@ async function driveLegacyResume(input: ResumeDriveInput): Promise<ResumedRunRes
   }
   signal.removeEventListener('abort', onAbort)
   join?.dispose()
-  await dispose()
+  try { await dispose() } catch (cleanup) {
+    if (outcome.stopReason === 'completed') throw cleanup
+    const failure = new Error(failureText(outcome.stopReason, `resumed instance ${childId}`, childId, outcome.output, outcome.diagnostic))
+    throw new AggregateError([failure, cleanup], `${failure.message}; dispose failed: ${String(cleanup)}`)
+  }
   return outcome
 }

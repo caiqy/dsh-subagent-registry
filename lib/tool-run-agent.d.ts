@@ -22,9 +22,9 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import { type SubagentStartRequest } from '@deepseek-ai/dsh-subagent';
-import { type ScopeKey } from '@deepseek-ai/dsh-scope';
 import { type ChildComposition } from './host-compat.ts';
 import { type AgentFile, type ThinkingLevel } from './agents-dir.ts';
+export { boundedOutput, stopReasonError, textOf } from './run-output.ts';
 type VolatileRef<T> = {
     get(): T;
 };
@@ -90,8 +90,7 @@ export declare const SPAWN_TOOL_NAMES: readonly ["subagent", "subagent_fork", "w
  * the default (every agent-spawning tool in the dsh base distribution plus
  * this plugin's own `toolName`).
  *
- * `hostKnown` is the host's currently-registered global tool names (see
- * `resolveHostToolNames`); when provided, the DEFAULT list is intersected
+ * `hostKnown` is the optional registered tool-name snapshot. The DEFAULT list is intersected
  * with it. The stock spawn-tool names are a static enumeration over a
  * distribution whose composition moves — dsh 0.1.7-rc.1 stopped registering
  * `dsh-tool-ralph` while its `tools.restrict()` became fail-fast on unknown
@@ -100,16 +99,6 @@ export declare const SPAWN_TOOL_NAMES: readonly ["subagent", "subagent_fork", "w
  * the host's strict validation is the right feedback for a stale entry.
  */
 export declare function leafDenyList(toolName: string, leafDenyTools?: readonly string[], hostKnown?: ReadonlySet<string>): readonly string[];
-/**
- * The names the host would accept in a `tools.restrict()` filter for the
- * plugin's own context — `ctx.tools.view().restrictableNames`, read
- * defensively: older hosts may lack `view()`, and anything unexpected here
- * must degrade to "pass the default list verbatim" (the pre-0.1.7 behavior),
- * never to "deny nothing".
- */
-export declare function resolveHostToolNames(ctx: Context, scope?: ScopeKey): ReadonlySet<string> | undefined;
-/** Join text blocks from a canonical block array without trusting values. */
-export declare function textOf(output: readonly unknown[]): string;
 /**
  * Sanitize a frontmatter `description` into clean display prose:
  * 1. drop the leading run of backslashes left by an escaped-quote residue
@@ -152,7 +141,7 @@ export interface BuildStartRequestInput {
     /** Optional explicit replacement for the default leaf deny list. */
     leafDenyTools?: readonly string[];
     /**
-     * The host's registered global tool names (`resolveHostToolNames`), used to
+     * The host's registered global tool names, used to
      * intersect the DEFAULT leaf deny list — see `leafDenyList`.
      */
     hostKnownTools?: ReadonlySet<string>;
@@ -170,8 +159,7 @@ export interface BuildStartRequestInput {
     thinking?: ThinkingLevel;
 }
 /**
- * Build the one-shot subagent start request for one custom agent, encoding the
- * `deep` semantics:
+ * Legacy relative-depth request builder. Dispatch replaces maxDepth and toolFilter with planGuard.
  *
  * - `deep === 0` (leaf): the child must run but must not start any subagent.
  *   `maxDepth` is OMITTED (an absolute `maxDepth: 0` would fail the child's
@@ -192,10 +180,7 @@ export interface BuildStartRequestInput {
  *   here, since this plugin always passes an explicit `maxDepth`.
  */
 export declare function buildStartRequest(input: BuildStartRequestInput): Omit<SubagentStartRequest, 'signal'> & ChildComposition;
-/** Map a non-`completed` stop reason to a human headline for the parent model. */
-export declare function stopReasonError(reason: string): string;
 /** Read + parse one agent file, throwing a friendly, roster-aware error. */
 export declare function loadAgent(dir: string, name: string, available: string[]): AgentFile;
 /** The cordis `ctx.tools.register`-ready definition for the `use_agent` tool. */
 export declare function runAgentTool(ctx: Context, cfg: RunAgentConfig): import("@deepseek-ai/dsh-tools").ToolDefinition;
-export {};

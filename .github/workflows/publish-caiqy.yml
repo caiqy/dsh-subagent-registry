@@ -76,7 +76,7 @@ jobs:
           const [pkg] = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/release-pack.json`, 'utf8'));
           assert.equal(pkg.name, process.env.PACKAGE_NAME);
           assert.equal(pkg.version, process.env.RELEASE_VERSION);
-          for (const path of ['package.json', 'LICENSE', 'icon.svg', 'cordis.patch.yml', 'lib/index.js', 'lib/index.d.ts', 'lib/client.js', 'lib/types/client/index.d.ts', 'scripts/link-dsh-closure.mjs', 'locale/zh.json', 'locale/en.json', ...['zh', 'en', 'ru'].flatMap(lang => ['workhorse', 'oldfox', 'rubber-duck'].map(agent => `templates/agents/${lang}/${agent}.md`)), ...['SKILL.md', 'SKILL.en.md', 'SKILL.ru.md'].map(name => 'skills/dsh-subagent-registry-config/' + name)])
+          for (const path of ['package.json', 'LICENSE', 'icon.svg', 'cordis.patch.yml', 'lib/index.js', 'lib/index.d.ts', 'lib/client.js', 'lib/types/client/index.d.ts', 'scripts/link-dsh-closure.mjs', 'locale/zh.json', 'locale/en.json', ...['analyst', 'architect', 'developer', 'reviewer', 'tester'].map(agent => `templates/agents/zh/${agent}.md`), ...['SKILL.md', 'SKILL.en.md', 'SKILL.ru.md'].map(name => 'skills/dsh-subagent-registry-config/' + name)])
             assert(pkg.files.some(file => file.path === path), `Missing package resource: ${path}`);
           appendFileSync(process.env.GITHUB_ENV, `RELEASE_TARBALL=${process.env.RUNNER_TEMP}/plugin-release/${pkg.filename}\n`);
           NODE

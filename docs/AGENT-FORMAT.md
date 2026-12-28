@@ -29,8 +29,8 @@ this plugin recognizes:
 | Key            | Type                              | Default                  | Validation / failure mode                                                                                                                                                                                       |
 | -------------- | --------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `name`         | string                            | —                        | **Required.** Missing or empty → whole file dropped: `` missing required frontmatter key `name` ``.                                                                                                             |
-| `deep`         | non-negative integer              | `1`                      | Missing → `1`. **Non-integer or negative drops the whole file**: `` invalid `deep`: expected a non-negative integer, got "<value>" ``. `0` = leaf (deny list, no `maxDepth`); `>= 1` = relative depth budget.        |
-| `display_name` | string                            | absent                   | Optional UI label; this plugin stamps every child with the single label `display_name ?? name`, so `use_agent` resume and `ask_agent` follow-ups can both find a prior run (see *Resuming interrupted runs* below). |
+| `deep` | non-negative integer | `1` | Zero means leaf; positive values grant at most this many more generations under the selected policy. |
+| `display_name` | string | absent | UI label, not an ownership or delivery address. |
 | `description`  | string                            | absent                   | One-line roster subtitle; rendered under the agent name in the `use_agent` tool description.                                                                                                                     |
 | `model`        | `provider/model` route            | absent (= inherit)       | Split at the first `/` into `agentOptions.{provider,model}`; a value with no slash is taken as a provider name with an inherited model. Absent → the child inherits the deployment's default model.                |
 | `thinking`     | `off` / `low` / `medium` / `high` / `max` | absent (= inherit) | Case-sensitive. **Any other value drops the whole file** at parse time: `` invalid `thinking`: expected one of off/low/medium/high/max, got "<value>" ``. See *Adapter support* under `thinking` semantics below.     |
@@ -88,11 +88,7 @@ child as a full session under the deployment's session store
 recall layer, which this plugin now provides on top of the stock mechanisms:
 
 1. On each `use_agent` call, the plugin enumerates the calling conversation's
-   prior foreground children (`ctx.subagents.listChildren`) and picks the
-   newest matching child. Legacy one-shot labels remain supported; new
-   foreground labels are `[fg] <display_name ?? name>` (v0.14.0 wrote the
-   longer `[use_agent foreground] ` form, still matched for resume).
-   Background children keep the plain label and cannot be selected for resume.
+   direct foreground children. The newest candidate must have a verified binding for this parent, workspace, role file and effective settings. Label-only history is insufficient. Background children are excluded.
 2. The child's persisted event log is classified by its **last accounting
    `turn/end`**: anything other than `completed` (error, aborted, max-tokens,
    crash with no recorded turn result) marks the run as interrupted and
@@ -162,9 +158,8 @@ use_agent(agent: "worker", prompt: "…", background: true)   # per call overrid
 
 The call returns the child's durable subagent id **immediately**; the parent
 keeps working while the child runs, and the runtime delivers a settlement
-notice when the run ends. `deep` semantics (leaf tool scoping / relative
-`maxDepth`), `model`, and `thinking` apply to continuable children exactly as
-they do to foreground ones. Background dispatch always opens the agent's
+notice when the run ends. The selected depth policy, `model`, and `thinking`
+apply equally to foreground and background runs. Background dispatch always opens a
 **new** conversation — it is mutually exclusive with `resume: true` and
 ignores `fresh` (foreground calls continue interrupted foreground runs).
 
@@ -174,7 +169,7 @@ ignores `fresh` (foreground calls continue interrupted foreground runs).
 ask_agent(agent: "worker", message: "how far did you get?")
 ```
 
-It addresses the newest background run of that agent (or any run by
+It addresses a unique background run of that role (or an exact owned run by
 `agent_id`), and **waits for the reply**: a mid-turn child takes the message
 at its nearest step boundary; a finished child's durable session resumes and
 the message starts a new turn. Pass **exactly one** of `agent` (an agent
@@ -186,57 +181,28 @@ reply text, with a status line when the turn ended abnormally
 treated as omitting it (the call waits until the conversation moves on).
 The wait reconstructs the persisted inbox and matches the accepted message id
 to its consuming turn, including messages delivered during a running step.
-For fire-and-forget steering without a reply, use dsh's base `send_message`
-tool.
+Prefer `ask_agent(agent_id: "<subagentId>", message: "…")` when several runs
+share a label. For delivery only, pass the returned `subagentName` (when
+available) to `send_message` as `agent`; never guess it from the display label.
+A reply timeout after delivery does not retract the message. Wait for the
+notification instead of sending the same instruction again.
 
 Notes:
 
 - Background dispatch and follow-ups need the deployment's session
   persistence and `sessionQuery`; missing required services fail loudly.
-- `send_message` / `interrupt_agent` / `list_agents` (registered by dsh-base)
-  stay visible to `deep: 0` leaf children: a leaf can proactively
-  `send_message` its parent mid-task, and the reply arrives in the parent's
-  conversation as an agent message.
-- Background children use `display_name ?? agent name`; foreground children
-  on the activation host prefix it with `[fg] ` (v0.14.0: the longer
-  `[use_agent foreground] `, still recognized), while the
-  old host uses plain one-shot labels. `use_agent` resume
-  accepts either namespace or a legacy one-shot label;
-  `ask_agent` (when addressing by `agent`) tries the two candidates
-  `[display_name ?? name, name]` and picks the newest match.
+- Only a unique background instance is addressable by name. Use `get_agent_result(agent_id, message_id)` for a late receipt, never resend on timeout. A label cannot prove ownership. Missing bindings or changed identity, workspace, model or limits block recovery.
+- `send_message` is delivery-only. Other messaging tools depend on host and role permissions.
 
 ## `deep` semantics
 
-`deep` is the agent's spawn-depth budget, declared in the frontmatter:
+New installs and upgrades default to `host`: `deep` can only tighten the host and ancestor ceilings. Existing nested tasks may be rejected. Choose `relative` for the old per-child limit or `root` for root-only dispatch. Delegation defaults to `smart`; `legacy` restores the old guidance.
 
-| `deep` | Meaning                                                        |
-| ------ | -------------------------------------------------------------- |
-| `0`    | **Leaf**: the agent runs normally but can never start a subagent. |
-| `>= 1` | May start subagents. **Default when the key is absent: `1`.**   |
+`use_agent` accepts an optional nonnegative integer `deep`. It can only reduce the role budget. A value of zero forces a leaf. Recovery retains that bound when omitted; an incompatible change is refused. Native messages bypass the plugin’s preflight. Without a binding, native children cannot be distinguished from historical custom children: do not use native delivery as recovery. The dashboard shows the latest recorded handoff, not a live team board.
 
-Implementation, at `use_agent` execute time:
+The effective ceiling is the minimum of child depth plus `deep`, the host ceiling and the inherited ceiling. `root` caps it at one. Zero means leaf. Strict mode removes native spawners that cannot propagate the ceiling. Role allow-lists intersect the parent and host tool set; denies and leaf restrictions win. Opaque PTC roots provide no verifiable bindings: child tools are withheld, and explicit tool restrictions fail closed.
 
-- **`deep: 0`** — the start request carries `toolFilter: { deny: [...] }` and
-  **no `maxDepth`**. The in-process `spawn` driver applies the filter as a
-  scoped `tools.restrict()` in the child's creation window, so the named tools
-  vanish from the child's tool prompt *and* refuse to execute — the child keeps
-  its full non-spawn tool set but has zero spawn capability. Passing
-  `maxDepth: 0` (the old behavior) would have rejected the child's own start,
-  since the child's absolute depth is always ≥ 1. Default deny list:
-  `subagent`, `subagent_fork`, `workflow`, `ralph`, plus this plugin's own
-  tool name (`use_agent` by default; a customized `toolName` is denied
-  automatically). `send_message` / `interrupt_agent` / `list_agents` only
-  address already-running children and cannot spawn, so they stay visible.
-  Override with `leafDenyTools` when your deployment's tool set differs.
-- **`deep >= 1`** — no `toolFilter`; `maxDepth` is set to the child's absolute
-  depth **plus** `deep` — a *relative* budget. Start can never be blocked by
-  the depth check (`childDepth ≤ childDepth + deep` always holds), while the
-  "deep = how many generations of subagents I may open" reading is preserved.
-  Each subsequent delegation level enforces its own per-request caps. This
-  plugin always passes an explicit `maxDepth` (`childDepth + deep`) and never
-  relies on the host's native default — for context, that default was `3` in
-  dsh ≤ 0.1.5 and was lowered to `1` from 0.1.6-alpha.1 (upstream B-04). The
-  deepest enforced cap acts as the outer recursion backstop.
+On PTC hosts with scoped `getRegistration`, common development tools and role-listed names are checked at prompt assembly and again at dispatch. Replaced or withdrawn definitions are excluded. Use binding names, not `run_code`, in role policies. Tool filtering is not filesystem isolation. `list_custom_agents` with `name` and `check_route: true` checks adapter metadata and explicit effort, not credentials or live generation.
 
 ### Who owns the concurrency and depth limits (since dsh 0.1.7)
 
@@ -246,20 +212,14 @@ admits, parks, and drains children):
 
 - `maxActiveSubagents` — maximum live children sharing uninterrupted
   continuable parent links. Volatile, default `8`.
-- `maxDepth` — the default delegation depth for tools without an explicit
-  limit. Volatile, default `1`. `use_agent` always passes an explicit
-  `maxDepth`, so this default is never binding for its own dispatches — but it
-  IS the binding budget for the native `subagent` tool and any other delegator
-  that relies on the default.
+- `maxDepth` — volatile, normally `1`; read as a tree ceiling by default.
 
 Tune them without a restart (both fields are `.volatile()`): put
 `subagent: { maxActiveSubagents: N, maxDepth: M }` into the profile patch, or
 call `settings.update('subagent', …)` at runtime. `deep: 0` leaves stay
 tool-denied regardless of these values.
 
-The per-agent frontmatter `maxRounds` key is **unaffected**: the official
-subagent seam has no round-budget capability, so this plugin keeps parsing it
-and the host TUI's hard-stop ladder keeps consuming it.
+Role budgets are opt-in. Each activation counts model requests and elapsed time. The policy maxRounds overrides the role frontmatter. Exceeding the budget cancels the activation and blocks automatic continuation. Unsupported hard restrictions fail before dispatch.
 
 ## `thinking` semantics
 
@@ -291,40 +251,9 @@ the selected model.
 
 ## Known limitations
 
-- `deep` is a **per-agent** relative budget enforced at each `use_agent` call;
-  it does not re-arm deeper descendants. Real recursion is additionally bounded
-  by every spawning tool's own `maxDepth` as the outer backstop — note this
-  plugin always passes an explicit `maxDepth` (`childDepth + deep`), so the
-  host's native default (which was `3` in dsh ≤ 0.1.5 and was lowered to `1`
-  from 0.1.6-alpha.1, upstream B-04) is never the binding constraint. Since
-  dsh 0.1.7 the concurrency cap (`maxActiveSubagents`, default 8) and the
-  native depth default (`maxDepth`, default 1) live in the official
-  dsh-subagent volatile config — tune them via a profile patch
-  (`subagent: { maxActiveSubagents: N, maxDepth: M }`) or
-  `settings.update('subagent', …)`; see "Who owns the concurrency and depth
-  limits" above.
-- Concurrent `ask_agent` calls to the **same** background run race on the
-  same reply boundary: the first-delivered message's reply is observed by
-  both waiters. Sequential follow-ups (the common case) are exact.
-- `ask_agent`'s reply wait observes the child's session on a poll (the
-  subagent seam exposes no reply subscription); a reply turn is recognised by
-  its accounting `turn/end`, so a steer that rides an in-flight turn returns
-  that turn's combined output rather than a message-isolated answer.
-- Resume matches by agent label within the same parent conversation: if you
-  re-dispatch the same agent for a *different* task after an interruption,
-  pass `fresh: true` (or the resumed agent will continue the old task).
-- Resume requires the deployment's session persistence (the JSONL/SQLite
-  session store every standard dsh profile mounts); without it the tool
-  silently dispatches fresh.
-- Resume candidates are matched by creation label within the parent
-  conversation. This plugin labels its children `display_name ?? agent name`;
-  a one-shot child started by another tool (e.g. the native `subagent` tool)
-  with the same label in the same conversation is indistinguishable and would
-  be resumed under this plugin's persona.
-- `tools.restrict()` validates the deny list against globally registered tool
-  names and throws on unknown names — the default list only names tools the
-  stock dsh base distribution always registers; non-stock deployments should
-  tune `leafDenyTools`.
+- The local `.registry-policy.json` and `.registry-runs/` are under `agentsDir`. Protect that directory like the role files. File replacement (including atomic editor saves) may require a fresh dispatch. Never remove records to try to change permissions.
+- A reply belongs to the consumption turn. Several messages consumed together can share that output. Timeout does not retract a message. Use `get_agent_result` with the exact receipt; long text supports `offset`.
+- Team claims require `team_task_id` and `team_revision` and an authorized native step. A failed transfer does not start another run. Use the official board to resolve conflicts. No automatic wake-up.
 
 ## Publishing note (maintainers)
 
@@ -340,8 +269,8 @@ for local typecheck/build), matching `@aiwayds/dsh-tui-pi`'s convention.
 
 ## Roster controls and selective rc.2 integration
 
-`disabledAgents` is an eighth entry-config key: an array of agent names, default `[]`, hot-reloaded without changing agent files. Disabled agents are omitted from both tool rosters; dispatch and follow-ups by name are rejected. An existing background run can still be addressed by `agent_id`.
+`disabledAgents` is an eighth entry-config key: an array of agent names, default `[]`, hot-reloaded without changing agent files. Disabled agents are omitted from both tool rosters; dispatch and follow-ups by name are rejected. Disabled roles also reject follow-ups by `agent_id`.
 
-Run `/registry-config` on a host with command and question services. Check every agent that should be disabled, including currently disabled names; uncheck to re-enable. Saving refreshes both tool descriptions. Cancellation writes nothing; names missing from the displayed roster retain their existing configuration. Without an interactive question surface, edit `disabledAgents` in the plugin entry config. Example: `disabledAgents: [oldfox]`.
+Run `/registry-config` on a host with command and question services. Check every agent that should be disabled, including currently disabled names; uncheck to re-enable. Saving refreshes both tool descriptions. Cancellation writes nothing; names missing from the displayed roster retain their existing configuration. Without an interactive question surface, edit `disabledAgents` in the plugin entry config. Example: `disabledAgents: [reviewer]`.
 
 This fork selectively integrates upstream v0.20.0 rc.2 activation, direct-child lookup and resume/join/drain fixes, preserving per-step delegation-tool admission. It excludes the new opt-in templates, Native/Codemode host presets and PTC toolchain. Integration checks and real-host checks are reported separately.

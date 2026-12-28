@@ -6,6 +6,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { SubagentResult, SubagentRunInfo, SubagentStartRequest } from '@deepseek-ai/dsh-subagent'
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools'
 import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
+import { installGuard, rejectGuard, type GuardPlan } from './guard.ts'
 
 export interface LegacyRun {
   readonly id: SessionId
@@ -175,6 +176,7 @@ export async function waitForChildWork(ctx: Context, parent: Agent, root?: Agent
 export interface ChildComposition {
   readonly persona: string
   readonly toolFilter?: ToolRestriction
+  readonly guard?: GuardPlan
 }
 
 /** The start-request shape this plugin dispatches: the host fields plus the inline composition the 0.2.0 line reads. */
@@ -182,13 +184,7 @@ export type DispatchRequest = Omit<SubagentStartRequest, 'label' | 'signal'> & C
 
 const pendingChildCompositions = new Map<SessionId, { composition: ChildComposition; parentId: SessionId }>()
 
-/**
- * Park the composition a fresh activation-host dispatch installs on its child
- * at the start edge. The entry lives until the delegating parent session is
- * disposed: an activation-model child materializes a fresh agent scope per
- * run, so the composition must survive every per-run settlement and stay
- * available for each later wake.
- */
+/** Reserve one start edge, not authority for a later cold wake. */
 export function reserveChildComposition(childId: SessionId, parentId: SessionId, composition: ChildComposition): void {
   pendingChildCompositions.set(childId, { composition, parentId })
 }
@@ -209,33 +205,39 @@ function installChildComposition(child: Agent, composition: ChildComposition): v
     text: composition.persona,
   })
   if (composition.toolFilter !== undefined) child.ctx.tools.restrict(composition.toolFilter)
+  if (composition.guard) installGuard(child, composition.guard)
 }
 
 /**
- * Install this plugin's reserved child compositions on activation hosts.
- * Returns a no-op disposer on legacy hosts (the 0.2.0 line keeps the inline
- * request fields, so nothing is parked and no start edge can match a reserved
- * id). The activation model materializes a fresh agent scope for every run of
- * a parked child — first dispatch, each follow-up wake, each manager-driven
- * resume — and agent-scoped contributions unwind with that scope, so the
- * listener re-installs the composition at every start edge of a reserved
- * child (mirroring the host's own per-materialization composition) and prunes
- * the reservation when the delegating parent session is disposed.
+ * A reservation authorizes one materialization only. A later wake, including
+ * native send_message, must resolve its persisted binding against current policy.
  */
-export function installChildCompositionListener(ctx: Context): () => void {
+export function installChildCompositionListener(
+  ctx: Context,
+  resolveCold?: (info: SubagentRunInfo) => ChildComposition | undefined,
+): () => void {
   if (typeof ctx.subagents.startActivation !== 'function') return () => {}
   const releases = [
     ctx.on('subagent/start', (info: SubagentRunInfo) => {
-      const reserved = pendingChildCompositions.get(info.id)
-      if (reserved === undefined) return
+      if (!info.local) return
       const child = ctx.agents.get(info.id)
-      if (child === undefined) return
-      installChildComposition(child, reserved.composition)
+      if (!child) return
+      const reserved = pendingChildCompositions.get(info.id)
+      if (reserved) releaseChildComposition(info.id)
+      let composition = reserved?.composition
+      try {
+        if (reserved && child.session.header.parentSession !== reserved.parentId) {
+          throw new Error('subagent guard: reserved parent mismatch')
+        }
+        composition ??= resolveCold?.(info)
+        if (composition) installChildComposition(child, composition)
+      } catch (error) {
+        // The manager logs and swallows start-listener exceptions. Refuse the
+        // actual step on the exact Agent, before any model call, instead.
+        child.ctx.on('agent/pre-step', async ({ agent }, next) => agent === child ? { kind: 'reject' } : next())
+        if (composition?.guard) rejectGuard(composition.guard, error)
+      }
     }),
-    // Prune when the delegating parent session is disposed (its children are
-    // drained and disposed with it). The child's own `agent/disposed` fires at
-    // every run settlement — pruning there would drop the composition a later
-    // wake still needs.
     ctx.on('agent/disposed', (payload: { agent: Agent }) => {
       for (const [childId, reserved] of pendingChildCompositions) {
         if (reserved.parentId === payload.agent.id) pendingChildCompositions.delete(childId)

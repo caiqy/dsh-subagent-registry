@@ -81,10 +81,10 @@ const BODY_MARKERS = {
 }
 
 /** Register the provider for one language and return { provider, candidate }. */
-async function providerFor(language) {
+async function providerFor(language, agentsDir = AGENTS_DIR) {
   const ctx = mockCtx()
   apply(ctx, {
-    agentsDir: AGENTS_DIR,
+    agentsDir,
     provider: 'spawn',
     toolName: 'use_agent',
     askToolName: 'ask_agent',
@@ -171,7 +171,12 @@ test('provider.get loads the packaged SKILL.md with matching metadata (zh defaul
 // budget, and the served body is the matching file.
 for (const language of ['zh', 'en', 'ru']) {
   test(`language "${language}": description matches frontmatter, within budget, body follows language`, async () => {
-    const { provider, candidate } = await providerFor(language)
+    const dir = join(AGENTS_DIR, language)
+    const { provider, candidate } = await providerFor(language, dir)
+    for (const id of ['analyst', 'architect', 'developer', 'reviewer', 'tester']) {
+      const original = new URL(`../templates/agents/zh/${id}.md`, import.meta.url)
+      assert.equal(await readFile(join(dir, `${id}.md`), 'utf8'), await readFile(original, 'utf8'))
+    }
 
     const markdown = await readFile(skillBodyUrl(language), 'utf8')
     assert.equal(frontmatterValue(markdown, 'name'), 'dsh-subagent-registry-config')

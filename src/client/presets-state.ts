@@ -1,6 +1,16 @@
 import { PRESET_KEYS, type Language, type PresetEntry, type PresetFields, type PresetKey, type PresetList, type PresetReply, type SavePreset, type TogglePresetResult } from '../preset-contract.ts'
 import { stringsFor } from './strings.ts'
-import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { Dashboard, DashboardWorkspace, PolicyRevision, PresetsEndpoint } from '../preset-contract.ts'
+import { policyDraft, policyRequest, type PolicyDraft } from './collaboration-state.ts'
+import type { TypertRemoteMap } from '@deepseek-ai/dsh-typert-protocol'
+import type {} from '@deepseek-ai/dsh-api-remotes/client'
+
+// The public RPC moved from session (0.2) to models (0.3+), along with its catalog types.
+type CatalogKey = Extract<keyof TypertRemoteMap, 'models/catalog' | 'session/modelCatalog'>
+export type CatalogRpc = TypertRemoteMap[CatalogKey]
+type ModelCatalog = Extract<Awaited<ReturnType<CatalogRpc>>, { ok: true }>['value']
+export type ModelProviderGroup = ModelCatalog['groups'][number]
+export type ModelCatalogModel = ModelProviderGroup['models'][number]
 
 export type DraftMode = 'create' | 'copy' | 'edit' | 'repair'
 export interface Draft {
@@ -18,6 +28,16 @@ export type Confirmation =
   | { kind: 'delete'; entry: PresetEntry }
   | { kind: 'display'; request: SavePreset }
 export interface PresetsSnapshot {
+  section?: 'presets' | 'policy' | 'runs'
+  policy?: PolicyDraft
+  policyFailure?: Failure
+  policyDirty?: boolean
+  policySaved?: boolean
+  workspaces?: DashboardWorkspace[]
+  workspaceId?: string
+  dashboard?: Dashboard
+  runsFailure?: Failure
+  runsLoading?: boolean
   status: 'idle' | 'loading' | 'ready' | 'error'
   list?: PresetList
   draft?: Draft
@@ -33,7 +53,7 @@ export interface PresetsSnapshot {
   language?: Language
 }
 export interface PresetsClient {
-  call<T>(endpoint: 'list' | 'save' | 'remove' | 'toggle', payload: unknown): Promise<PresetReply<T>>
+  call<T>(endpoint: PresetsEndpoint, payload: unknown): Promise<PresetReply<T>>
   models(): Promise<ModelCatalog>
 }
 
@@ -68,6 +88,7 @@ export class PresetsController {
   private snapshot: PresetsSnapshot = { status: 'idle', busy: false, catalogStatus: 'idle' }
   private readonly listeners = new Set<() => void>()
   private disposed = false
+  private generation = 0
   private loading?: Promise<void>
   private catalogLoading?: Promise<void>
   private toggling: Promise<void> = Promise.resolve()
@@ -75,14 +96,69 @@ export class PresetsController {
   constructor(client: PresetsClient) { this.client = client }
   getSnapshot = (): PresetsSnapshot => this.snapshot
   subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
-  dispose(): void { this.disposed = true; this.listeners.clear() }
+  dispose(): void { this.disposed = true; this.generation++; this.listeners.clear() }
   private publish(patch: Partial<PresetsSnapshot>): void {
     if (this.disposed) return
     this.snapshot = { ...this.snapshot, ...patch }
     for (const listener of this.listeners) listener()
   }
   /** Opening refreshes the roster without replacing an in-progress draft or its revision. */
-  open(): void { void this.load(); void this.loadModels() }
+  open(): void {
+    void this.load()
+    void this.loadModels()
+    if (this.snapshot.section === 'runs') void this.showRuns()
+  }
+
+  async selectSection(section: NonNullable<PresetsSnapshot['section']>): Promise<void> {
+    if (this.snapshot.busy || this.snapshot.draft || this.snapshot.confirmation) return
+    this.clearRuns()
+    this.publish({ section })
+    if (section === 'runs') await this.showRuns()
+    if (section === 'policy' && !this.snapshot.policyDirty) await this.editPolicy()
+  }
+
+  clearRuns(): void {
+    this.generation++
+    this.publish({ dashboard: undefined, workspaceId: undefined, workspaces: undefined, runsLoading: false, runsFailure: undefined })
+  }
+
+  async showRuns(workspaceId?: string): Promise<void> {
+    // Remove the previous workspace immediately; late replies cannot switch it back.
+    const generation = ++this.generation
+    this.publish({ workspaceId, dashboard: undefined, runsFailure: undefined, runsLoading: true })
+    try {
+      if (workspaceId) {
+        const reply = await this.client.call<Dashboard>('dashboard', { workspaceId })
+        if (generation === this.generation) this.publish(reply.ok ? { dashboard: reply.value } : { runsFailure: reply })
+      } else {
+        const reply = await this.client.call<DashboardWorkspace[]>('workspaces', null)
+        if (generation === this.generation) this.publish(reply.ok ? { workspaces: reply.value } : { runsFailure: reply, workspaces: undefined })
+      }
+    } catch (error) {
+      if (generation === this.generation) this.publish({ runsFailure: caught(error) })
+    } finally {
+      if (generation === this.generation) this.publish({ runsLoading: false })
+    }
+  }
+
+  changePolicy(policy: PolicyDraft): void {
+    if (!this.snapshot.busy) this.publish({ policy, policyDirty: true, policyFailure: undefined, policySaved: false })
+  }
+
+  async editPolicy(save = false): Promise<void> {
+    const { policy, busy } = this.snapshot
+    if (busy || (save && !policy)) return
+    this.publish({ busy: true, policyFailure: undefined, policySaved: false })
+    try {
+      const reply = save
+        ? await this.client.call<PolicyRevision>('save-policy', policyRequest(policy!))
+        : await this.client.call<PolicyRevision>('policy', null)
+      if (reply.ok) this.publish({ policy: policyDraft(reply.value), policyDirty: false, policySaved: save })
+      else this.publish({ policyFailure: reply })
+    } catch (error) { this.publish({ policyFailure: caught(error) }) }
+    finally { this.publish({ busy: false }) }
+  }
+
   load(): Promise<void> {
     if (this.loading) return this.loading
     this.publish({ status: 'loading' })

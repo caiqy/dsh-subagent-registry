@@ -160,6 +160,24 @@ function fakeSessions(map) {
 }
 
 {
+  // Simulate a quiet live log followed by a new turn, without wall-clock races.
+  const log = []
+  let polls = 0
+  let reads = 0
+  const live = {
+    get seq() {
+      if (++polls === 5) appendTurn(log, 1, 'completed', 'new answer', 'receipt')
+      return log.length
+    },
+    snapshotEvents(from = 0) { reads++; return log.slice(from) },
+  }
+  const ctx = fakeSessions(new Map([['c', live]]))
+  const reply = await waitForChildReply({ ctx, childId: 'c', boundary: 0, messageId: 'receipt', signal: AbortSignal.timeout(2000), pollMs: 1 })
+  assert.equal(reply.output[0].text, 'new answer')
+  assert.equal(reads, 2, 'read the full history once per observed revision, not once per poll')
+}
+
+{
   // Abnormal turn end: the stop reason surfaces, partial output kept.
   const log = []
   const live = { seq: 0, snapshotEvents: (from = 0) => log.slice(from) }
@@ -347,6 +365,7 @@ writeFileSync(
   '---\nname: workhorse\ndisplay_name: 牛马狗\ndescription: "demo agent"\n---\nYou are the workhorse body.\n',
 )
 
+import { seedBinding } from './seed-binding.mjs'
 const PARENT = {
   id: 'session-parent',
   options: {},
@@ -358,6 +377,7 @@ const EXEC = { agent: PARENT, signal: new AbortController().signal }
  * 0.1.7 catalog shape — `createdAt` must increase per row so "last match
  * wins" ordering stays exercisable. */
 let __childSeq = 0
+for (const id of ['older', 'newest', 'cold', 'c']) seedBinding(AGENTS_DIR, PARENT, id, 'workhorse', true)
 const WORKHORSE_CHILD = (id, over = {}) => (
   { id, createdAt: ++__childSeq, mode: 'continuable', label: '牛马狗', ...over }
 )
@@ -372,7 +392,7 @@ try {
     console.log('PASS ask_agent arg validation')
   }
 
-  // By-name happy path: newest continuable child, delivery + awaited reply.
+  // Ambiguous names never choose the latest run implicitly.
   {
     const log = []
     appendTurn(log, 1, 'completed', 'initial answer')
@@ -399,7 +419,9 @@ try {
       },
     }
     const tool = askAgentTool(ctx, { agentsDir: AGENTS_DIR, toolName: 'ask_agent', pollMs: 1 })
-    const result = await tool.execute({ agent: 'workhorse', message: 'what is the status?' }, EXEC)
+    await assert.rejects(tool.execute({ agent: 'workhorse', message: 'status?' }, EXEC), /Ambiguous.*older.*newest/)
+    assert.equal(ctx.sent.length, 0)
+    const result = await tool.execute({ agent_id: 'newest', message: 'what is the status?' }, EXEC)
     assert.equal(result.kind, 'agent-reply', 'reply kind')
     assert.equal(ctx.sent[0]?.targetId, 'newest', 'newest continuable child addressed')
     assert.equal(ctx.sent[0]?.text, 'what is the status?', 'message delivered verbatim')
@@ -464,6 +486,8 @@ try {
     const text = result.output.map((b) => b.text ?? '').join('')
     assert.ok(text.includes('Message delivered to subagent newest'), 'delivery confirmed on timeout')
     assert.ok(text.includes('no reply turn completed'), 'timeout accounted honestly')
+    assert.match(text, /message msg-1.*Do not resend/)
+    assert.equal(ctx.sent.length, 1)
     console.log('PASS ask_agent timeout delivery note')
   }
 
@@ -473,6 +497,7 @@ try {
     const live = { get seq() { return log.length }, snapshotEvents: (from = 0) => log.slice(from) }
     const ctx = {
       subagents: {
+        async listChildren() { return [WORKHORSE_CHILD('c')] },
         async sendMessage() {
           appendTurn(log, 1, 'completed', 'unrelated answer', 'different-message')
           return 'not-consumed'
@@ -525,16 +550,18 @@ try {
   }
 
   // Abnormal reply turn: status line prefixes the partial output.
-  {
+  for (const long of [false, true]) {
     const log = []
+    const body = long ? 'p'.repeat(11800) + 'TAIL' + 'q'.repeat(197) : 'half a sentence'
+    const receipt = long ? 'msg-long' : 'msg-3'
     const live = { seq: 0, snapshotEvents: (from = 0) => log.slice(from) }
     const ctx = {
       subagents: {
         async listChildren() { return [WORKHORSE_CHILD('c')] },
         async sendMessage() {
-          appendTurn(log, 3, 'error', 'half a sentence', 'msg-3')
+          appendTurn(log, 3, 'error', body, receipt)
           live.seq = log.length
-          return 'msg-3'
+          return receipt
         },
       },
       get(name) { return name === 'sessions' ? { get: () => live } : undefined },
@@ -543,8 +570,12 @@ try {
     const result = await tool.execute({ agent_id: 'c', message: 'x' }, EXEC)
     const text = result.output.map((b) => b.text ?? '').join('')
     assert.match(text, /follow-up to subagent c/, 'status line names the target')
-    assert.match(text, /half a sentence/, 'partial output preserved')
-    console.log('PASS ask_agent abnormal reply turn')
+    if (long) {
+      assert.equal(result.messageId, receipt)
+      assert.ok(text.includes('p'.repeat(11800) + '… [truncated; instance c, message_id msg-long, offset 11800]'))
+      assert.doesNotMatch(text, /TAIL/)
+    } else assert.match(text, /half a sentence/, 'partial output preserved')
+    console.log('PASS ask_agent abnormal reply turn, raw text length', body.length)
   }
 } finally {
   rmSync(AGENTS_DIR, { recursive: true, force: true })
@@ -605,11 +636,13 @@ try {
     assert.equal(spec.label, 'worker', 'durable label = display_name ?? name')
     assert.equal(spec.request.persona, 'You are the worker body.', 'file body applied as persona')
     assert.deepEqual(spec.request.toolFilter, { deny: ['subagent', 'subagent_fork', 'workflow', 'ralph', 'use_agent'] }, 'leaf toolFilter carried onto the continuable child')
-    assert.equal(spec.request.maxDepth, undefined, 'leaf carries no maxDepth (same deep semantics as one-shot)')
+    assert.equal(spec.request.maxDepth, 1, 'strict host depth applies to leaves too')
     assert.equal(spec.request.label, undefined, 'request-level label stripped (durable label lives on the spec)')
     const text = result.output.map((b) => b.text ?? '').join('')
     assert.ok(text.includes('durable subagent id durable-child-1'), 'id echoed in the guidance text')
-    assert.ok(text.includes('ask_agent'), 'follow-up tool referenced')
+    assert.doesNotMatch(text, /ask_agent|send_message/, 'do not recommend tools without evidence of visibility')
+    assert.match(text, /agent_id="durable-child-1"/)
+    assert.doesNotMatch(text, /send_message with agent=/, 'do not guess a host name from the label')
     console.log('PASS use_agent background via frontmatter (persona + leaf filter + id)')
   }
 
@@ -646,7 +679,7 @@ try {
     assert.equal(ctx.started[0].delivery, 'parent', 'background override uses parent delivery')
     assert.equal(ctx.started[0].label, 'fg', 'background override uses the ordinary label')
     assert.equal(ctx.started[0].request.persona, 'You are the foreground body.', 'persona from the right file')
-    assert.equal(ctx.started[0].request.toolFilter, undefined, 'non-leaf continuable child has no toolFilter')
+    assert.ok(ctx.started[0].request.toolFilter.deny.includes('use_agent'), 'host limit wins over role deep')
     assert.equal(typeof ctx.started[0].request.maxDepth, 'number', 'relative maxDepth carried')
     console.log('PASS use_agent per-call background:true')
   }

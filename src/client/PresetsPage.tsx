@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Button, Input, Modal, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { ModelCatalogModel, ModelProviderGroup } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { PresetKey } from '../preset-contract.ts'
-import { isDirty, type PresetsController } from './presets-state.ts'
+import { isDirty, type ModelCatalogModel, type ModelProviderGroup, type PresetsController } from './presets-state.ts'
 import { stringsFor } from './strings.ts'
+import { PolicyEditor, RunHistory } from './Collaboration.tsx'
+import { collaborationStrings } from './collaboration-strings.ts'
 import styles from './PresetsPage.module.css'
 
 export interface PresetsPageProps { controller: PresetsController }
@@ -109,15 +110,17 @@ function AgentAvatar({ name, isError }: { name: string; isError?: boolean }) {
 export function PresetsPage({ controller }: PresetsPageProps) {
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
   const t = stringsFor(state.language)
+  const tr = collaborationStrings(state.language)
+  const section = state.section ?? 'presets'
   const { draft, confirmation, busy } = state
-  const issue = state.failure ?? state.listError
+  const issue = section === 'presets' ? state.failure ?? state.listError : section === 'policy' ? state.listError : undefined
   const failure = issue?.field === 'id' ? { ...issue, field: 'name' } : issue
   const prefix = useId()
   const heading = useRef<HTMLHeadingElement>(null)
   const errorSummary = useRef<HTMLDivElement>(null)
   const [customModelMode, setCustomModelMode] = useState(false)
   const view = draft ? `${draft.mode}:${draft.original?.id ?? ''}` : 'list'
-  useEffect(() => { controller.open() }, [controller])
+  useEffect(() => { controller.open(); return () => controller.clearRuns() }, [controller])
   useEffect(() => { heading.current?.focus() }, [view])
   useEffect(() => { setCustomModelMode(false) }, [view])
   useEffect(() => {
@@ -233,7 +236,7 @@ export function PresetsPage({ controller }: PresetsPageProps) {
     }
   }
 
-  return <section className={styles.page} data-view={draft?.mode ?? 'list'} aria-busy={busy || state.status === 'loading'}>
+  return <section className={styles.page} data-view={draft?.mode ?? (section === 'presets' ? 'list' : section)} aria-busy={busy || state.status === 'loading' || state.runsLoading}>
     <div className={styles.content}>
       <header className={styles.header}>
         <div className={styles.headingGroup}>
@@ -241,26 +244,34 @@ export function PresetsPage({ controller }: PresetsPageProps) {
           <h1 ref={heading} tabIndex={-1} className={styles.title}>{draft ? t.titles[draft.mode] : t.agentsTitle}</h1>
           {draft?.mode === 'copy' && <p className={styles.hint}>{t.copiedFrom(draft.original?.id ?? '')}</p>}
         </div>
-        <div className={styles.actions}>
+        {section === 'presets' && <div className={styles.actions}>
           <Button type="button" className={styles.action} variant="outline" disabled={busy || state.status === 'loading'} onClick={() => controller.discard('refresh')}>{state.status === 'loading' ? t.refreshing : t.refresh}</Button>
           {!draft && <Button type="button" className={styles.action} variant="primary" disabled={busy || state.status !== 'ready'} onClick={() => controller.start('create')}>{t.createAgent}</Button>}
-        </div>
+        </div>}
       </header>
-      <div className={styles.directory}>
+      {!draft && <nav className={styles.sections} aria-label={t.agentsTitle}>
+        {(['presets', 'policy', 'runs'] as const).map(key => <button key={key} type="button" className={styles.sectionLink}
+          aria-pressed={section === key} disabled={busy} onClick={() => { if (section !== key) void controller.selectSection(key) }}>
+          {tr(key)}{key === 'policy' && state.policyDirty && ` · ${t.unsavedChanges}`}
+        </button>)}
+      </nav>}
+      {section !== 'runs' && <div className={styles.directory}>
         <div className={styles.directoryHeader}>
           <FolderIcon className={styles.directoryIcon} />
           {state.list && <p className={styles.directoryPath}>{t.directory(state.list.directory)}</p>}
         </div>
         <p className={styles.hint}>{t.directoryHint}</p>
-      </div>
+      </div>}
       {failure && <div ref={errorSummary} tabIndex={-1} role="alert" className={styles.errorSummary}>
         <p className={styles.errorTitle}>{state.failure ? t.errorActionIncomplete : t.errorReadFailed}</p>
         <p className={styles.errorText}>{failure.error}</p>
         {draft && summaryField && <a className={styles.errorLink} href={`#${fieldId(summaryField)}`} onClick={event => { event.preventDefault(); document.getElementById(fieldId(summaryField))?.focus() }}>{t.checkField(t.labels[summaryField as keyof typeof t.labels])}</a>}
         {draft && failure.code === 'source_required' && draft.mode === 'edit' && <Button type="button" className={styles.action} onClick={() => controller.discard('repair')}>{t.goToRepair}</Button>}
       </div>}
-      {state.notice && <p className={styles.notice} role="status">{state.notice}</p>}
-      {!draft ? <>
+      {section === 'presets' && state.notice && <p className={styles.notice} role="status">{state.notice}</p>}
+      {section === 'policy' ? <PolicyEditor state={state} controller={controller} />
+        : section === 'runs' ? <RunHistory state={state} controller={controller} />
+        : !draft ? <>
         {state.status === 'loading' && <p className={styles.status} role="status">{t.loadingPresets}</p>}
         {state.status === 'error' && <p className={styles.hint}>{t.refreshFailed(Boolean(state.list))}</p>}
         {state.status === 'ready' && state.list?.entries.length === 0 && (
@@ -487,7 +498,7 @@ export function PresetsPage({ controller }: PresetsPageProps) {
           )}
           {state.catalogStatus === 'loading' && <p className={styles.hint} role="status">{t.loadingCatalog}</p>}
           {state.catalogError && <div className={styles.catalogError} role="status"><p className={styles.errorText}>{t.catalogError(state.catalogError)}</p><p className={styles.hint}>{t.catalogErrorHint}</p><Button type="button" className={styles.action} disabled={busy || state.catalogStatus === 'loading'} onClick={() => { void controller.loadModels() }}>{t.retryCatalog}</Button></div>}
-          {state.catalog?.failures.map(item => <p className={styles.errorText} key={item.id}>{t.catalogFailure(item.name, item.message)}</p>)}
+          {state.catalog?.failures?.map(item => <p className={styles.errorText} key={item.id}>{t.catalogFailure(item.name, item.message)}</p>)}
           {select('thinking', thinkingHint, thinkingOptions, thinkingDisabled)}
           {field('body', t.bodyHint, <textarea {...common('body')} className={`${styles.control} ${styles.body}`} value={draft.body} onChange={event => controller.text('body', event.target.value)} />)}
           <details className={styles.advanced} open={draft.advanced} onToggle={event => controller.advanced(event.currentTarget.open)}>

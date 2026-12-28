@@ -7,47 +7,63 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseAgentMarkdown } from '../lib/agents-dir.js'
 import { bundledAgentsTemplatesDir, seedBundledAgents } from '../lib/seed-defaults.js'
+import { runAgentTool } from '../lib/tool-run-agent.js'
 
 /** A fresh empty agents dir per test, cleaned up by the caller. */
 const makeTempDir = (label) => mkdtempSync(join(tmpdir(), `seed-defaults-${label}-`))
 
-// --- fresh install: an empty agents dir receives the full default roster ---
+const roles = ['analyst', 'architect', 'developer', 'reviewer', 'tester']
+const labels = ['技术分析师', '软件架构师', '开发工程师', '代码审查员', '测试工程师']
 
 {
-  const dir = makeTempDir('fresh')
+  const dir = makeTempDir('defaults')
   try {
-    const { seeded, errors } = seedBundledAgents(dir)
-    assert.equal(errors.length, 0, 'no broken bundled templates')
-    assert.equal(seeded, 3, 'all three defaults seeded')
-    for (const name of ['workhorse', 'oldfox', 'rubber-duck']) {
-      const path = join(dir, `${name}.md`)
-      assert.ok(existsSync(path), `${name}.md written (frontmatter name, not source basename guessing)`)
-      const parsed = parseAgentMarkdown(readFileSync(path, 'utf8'), path)
-      assert.ok(parsed.ok, `${name}.md parses`)
-      assert.equal(parsed.agent.meta.name, name, `${name}.md frontmatter name matches file name`)
+    const templates = bundledAgentsTemplatesDir()
+    assert.ok(templates.endsWith(join('templates', 'agents', 'zh')))
+    const result = seedBundledAgents(dir)
+    assert.deepEqual(result, { seeded: roles.length, errors: [] })
+    const tool = runAgentTool({}, { agentsDir: dir, toolName: 'use_agent', provider: 'spawn' })
+    const descriptions = new Set()
+    for (const [index, id] of roles.entries()) {
+      const path = join(dir, `${id}.md`)
+      const source = readFileSync(path, 'utf8')
+      assert.equal(source, readFileSync(join(templates, `${id}.md`), 'utf8'))
+      assert.ok(source.includes(`你是${labels[index]}。`))
+      const parsed = parseAgentMarkdown(source, path)
+      assert.ok(parsed.ok, `${path} parses`)
+      const { meta, body } = parsed.agent
+      assert.equal(meta.name, id)
+      assert.equal(meta.displayName, labels[index])
+      assert.equal(meta.deep, 0)
+      assert.equal(meta.model, undefined)
+      assert.equal(meta.thinking, undefined)
+      assert.ok(!meta.background)
+      assert.ok(meta.description?.length && meta.description.length <= 140)
+      descriptions.add(meta.description)
+      assert.ok(body.trim().length > 0)
+      assert.ok(tool.description.includes(`${id} (${meta.displayName}): ${meta.description}`))
+      assert.ok(!tool.description.includes(body), 'persona stays out of the static roster')
     }
-    // Byte-for-byte copy of the shipped template.
-    const source = readFileSync(join(bundledAgentsTemplatesDir(), 'workhorse.md'))
-    assert.ok(source.equals(readFileSync(join(dir, 'workhorse.md'))), 'template copied verbatim')
-    console.log('PASS fresh install: 3 defaults seeded verbatim')
+    assert.equal(descriptions.size, roles.length)
+    console.log('PASS five Chinese leaf roles, inherited model, verbatim files and visible roster')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 }
 
-// --- one-time: rerun is a no-op, and deletions stay deleted ---
+// Removing one role does not trigger a refill while the others exist.
 
 {
   const dir = makeTempDir('rerun')
   try {
     seedBundledAgents(dir)
-    rmSync(join(dir, 'oldfox.md'))
+    rmSync(join(dir, 'reviewer.md'))
     const second = seedBundledAgents(dir)
     assert.equal(second.seeded, 0, 'rerun after seeding seeds nothing')
-    assert.ok(!existsSync(join(dir, 'oldfox.md')), 'deleted default stays deleted')
+    assert.ok(!existsSync(join(dir, 'reviewer.md')), 'deleted default stays deleted')
     const third = seedBundledAgents(dir)
     assert.equal(third.seeded, 0, 'still nothing after a deleted file')
-    console.log('PASS one-time: reruns no-op, deletions permanent')
+    console.log('PASS one-time: reruns no-op, no partial refill')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -62,7 +78,7 @@ const makeTempDir = (label) => mkdtempSync(join(tmpdir(), `seed-defaults-${label
     writeFileSync(userFile, '---\nname: mine\n---\nMy own agent.')
     const { seeded } = seedBundledAgents(dir)
     assert.equal(seeded, 0, 'no defaults seeded into a dir that already has agents')
-    assert.ok(!existsSync(join(dir, 'workhorse.md')), 'defaults not mixed in')
+    assert.ok(!existsSync(join(dir, 'developer.md')), 'defaults not mixed in')
     // Edits to a seeded file survive a rerun (the dir is non-empty by then).
     seedBundledAgents(dir)
     writeFileSync(userFile, '---\nname: mine\n---\nEdited by me.')
@@ -83,7 +99,7 @@ const makeTempDir = (label) => mkdtempSync(join(tmpdir(), `seed-defaults-${label
   try {
     writeFileSync(join(source, 'good.md'), '---\nname: renamed\n---\nBody.')
     writeFileSync(join(source, 'bad.md'), 'no frontmatter here')
-    const { seeded, errors } = seedBundledAgents(dir, 'zh', source)
+    const { seeded, errors } = seedBundledAgents(dir, source)
     assert.equal(seeded, 1, 'only the parseable template seeded')
     assert.equal(errors.length, 1, 'broken template reported')
     assert.equal(errors[0].file, 'bad.md', 'error names the broken file')
@@ -102,7 +118,7 @@ const makeTempDir = (label) => mkdtempSync(join(tmpdir(), `seed-defaults-${label
 {
   const dir = makeTempDir('nosrc')
   try {
-    const { seeded, errors } = seedBundledAgents(dir, 'zh', join(dir, 'does-not-exist'))
+    const { seeded, errors } = seedBundledAgents(dir, join(dir, 'does-not-exist'))
     assert.equal(seeded, 0, 'nothing seeded from a missing source')
     assert.equal(errors.length, 0, 'missing source is not an error')
     console.log('PASS missing source: clean no-op')
@@ -111,61 +127,21 @@ const makeTempDir = (label) => mkdtempSync(join(tmpdir(), `seed-defaults-${label
   }
 }
 
-// --- language selection: 'ru' seeds templates/agents/ru, 'en' templates/agents/en ---
-
-for (const language of ['en', 'ru']) {
-  {
-    const dir = makeTempDir(language)
-    try {
-      const templatesDir = bundledAgentsTemplatesDir(language)
-      assert.ok(
-        templatesDir.replaceAll('\\', '/').endsWith(`templates/agents/${language}`),
-        `templates dir follows the language (${templatesDir})`,
-      )
-      const { seeded, errors } = seedBundledAgents(dir, language)
-      assert.equal(errors.length, 0, `no broken ${language} templates`)
-      assert.equal(seeded, 3, `all three ${language} defaults seeded`)
-      for (const name of ['workhorse', 'oldfox', 'rubber-duck']) {
-        const path = join(dir, `${name}.md`)
-        assert.ok(existsSync(path), `${language} ${name}.md written`)
-        const source = readFileSync(join(templatesDir, `${name}.md`))
-        assert.ok(source.equals(readFileSync(path)), `${language} template copied verbatim`)
-      }
-      // The seeded content is the translated set, not the zh default.
-      const workhorse = readFileSync(join(dir, 'workhorse.md'), 'utf8')
-      const displayNames = { en: 'Workhorse', ru: 'Трудяга' }
-      assert.ok(
-        workhorse.includes(`display_name: ${displayNames[language]}`),
-        `${language} seeding picked templates/agents/${language}`,
-      )
-      assert.ok(!/[\u4e00-\u9fff]/.test(workhorse), `${language} template carries no Chinese`)
-      console.log(`PASS language ${language}: templates/agents/${language} seeded verbatim`)
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
-  }
-}
-
-// --- default language: zh (plain templates/agents dir name kept for zh) ---
-
-{
-  const dir = makeTempDir('langzh')
+// Upgrades do not replace legacy roles or repair invalid user files by overwriting them.
+for (const [file, content] of [
+  ['workhorse.md', '---\nname: workhorse\n---\nUser-owned legacy role'],
+  ['reviewer.md', '---\nname: reviewer\n---\nCustom review instructions'],
+  ['architect.md', 'unfinished user draft'],
+]) {
+  const dir = makeTempDir('upgrade')
   try {
-    assert.ok(
-      bundledAgentsTemplatesDir().replaceAll('\\', '/').endsWith('templates/agents/zh'),
-      'default templates dir is templates/agents/zh',
-    )
-    const { seeded, errors } = seedBundledAgents(dir)
-    assert.equal(errors.length, 0, 'no broken zh templates')
-    assert.equal(seeded, 3, 'default (zh) seeding still seeds three')
-    assert.ok(
-      readFileSync(join(dir, 'workhorse.md'), 'utf8').includes('display_name: 牛马狗'),
-      'default seeding picks the zh set',
-    )
-    console.log('PASS default language: zh templates seeded')
+    const path = join(dir, file)
+    writeFileSync(path, content)
+    assert.deepEqual(seedBundledAgents(dir), { seeded: 0, errors: [] })
+    assert.equal(readFileSync(path, 'utf8'), content)
+    assert.ok(!existsSync(join(dir, 'analyst.md')))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 }
-
-console.log('\nAll assertions passed.')
+console.log('PASS upgrades preserve legacy roles and broken drafts')

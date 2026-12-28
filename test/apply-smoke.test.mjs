@@ -72,10 +72,10 @@ writeFileSync(
   apply(ctx, { agentsDir: AGENTS_DIR, provider: 'spawn', toolName: 'use_agent', askToolName: 'ask_agent' })
 
   // Both tools register under the configured names: use_agent + ask_agent.
-  assert.equal(ctx.registeredTools.length, 2, 'dispatch + follow-up tools registered')
+  assert.equal(ctx.registeredTools.length, 4, 'dispatch, follow-up and read-only tools registered')
   assert.deepEqual(
     ctx.registeredTools.map((tool) => tool.name),
-    ['use_agent', 'ask_agent'],
+    ['use_agent', 'ask_agent', 'list_custom_agents', 'get_agent_result'],
     'tools carry the configured names',
   )
   // Both registrations wrap in named effects: the out-of-band child-composition
@@ -107,7 +107,7 @@ writeFileSync(
   assert.ok(added, 'waits on subagent/provider-added when the provider is missing')
   ctx.subagents.getProvider = () => ({ name: 'spawn' }) // provider shows up later
   added.listener()
-  assert.equal(ctx.registeredTools.length, 2, 'tools register once the provider appears')
+  assert.equal(ctx.registeredTools.length, 4, 'tools register once the provider appears')
   console.log('PASS apply(): deferred path registers the tools when the provider appears')
 }
 

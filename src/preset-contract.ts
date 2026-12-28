@@ -3,6 +3,40 @@
 export type Language = 'zh' | 'en' | 'ru'
 export const PRESETS_CHANNEL = '/api'
 export const PRESETS_ENDPOINT_PREFIX = 'subagent-presets/'
+export type PresetsEndpoint = 'list' | 'save' | 'remove' | 'toggle' | 'policy' | 'save-policy' | 'workspaces' | 'dashboard'
+
+export interface RolePolicy {
+  allowTools?: string[]
+  denyTools?: string[]
+  budgetEnabled?: boolean
+  maxRounds?: number
+  timeoutMs?: number
+}
+export interface RegistryPolicy {
+  depthPolicy: 'host' | 'relative' | 'root'
+  delegationMode: 'smart' | 'legacy' | 'solo' | 'parallel' | 'panel' | 'review' | 'team' | 'economy'
+  roles: Record<string, RolePolicy>
+}
+export interface PolicyRevision { version: string; policy: RegistryPolicy }
+export interface DashboardWorkspace { id: string; title: string }
+/** One activation, scoped server-side. No input, raw transcript or host paths. */
+export interface DashboardRun {
+  agentId: string
+  role: string
+  status: 'received' | 'running' | 'partial' | 'completed' | 'interrupted' | 'cancelled' | 'failed' | 'unknown'
+  startedAt: number
+  durationMs?: number
+  resumed?: boolean
+  receiptId?: string
+  result?: string
+  team?: string
+  tokens?: number
+  /** Absolute session event offsets and their usage. Shared replies can overlap. */
+  tokenEvents?: [offset: number, tokens: number][]
+  costUsd?: number
+}
+export interface Dashboard { runs: DashboardRun[]; team?: string }
+
 export const PRESET_KEYS = ['name', 'display_name', 'description', 'model', 'thinking', 'deep', 'background', 'maxRounds'] as const
 export type PresetKey = (typeof PRESET_KEYS)[number]
 export type PresetFields = Partial<Record<PresetKey, string>>

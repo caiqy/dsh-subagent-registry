@@ -166,7 +166,11 @@ const navigation = []
 let listLanguage
 let mockDisabledAgents = []
 let mockCanToggle = true
-module.exports.apply({
+const services = new Map()
+const lookups = []
+let legacyCatalogCalls = 0
+const fixture = {
+  get(key) { lookups.push(key); return services.get(key) },
   effect(effect) { cleanups.push(effect()) },
   slots: { inject(_slot, callback) { cleanups.push(callback()) }, register(options, component) { registrations.set(options.name, { options, component }); return () => registrations.delete(options.name) } },
   layout: { selectPanel(id) { navigation.push(id) } },
@@ -174,6 +178,7 @@ module.exports.apply({
   remote: {
     session: {
       async modelCatalog() {
+        legacyCatalogCalls++
         return {
           ok: true,
           value: {
@@ -226,7 +231,9 @@ module.exports.apply({
       },
     },
   },
-})
+}
+assert.deepEqual(Array.from(module.exports.inject), ['slots', 'layout', 'connection', 'remote'])
+module.exports.apply(fixture)
 assert.equal(styleNodes.length, 1)
 assert.equal(styleNodes[0].textContent, css)
 const main = registrations.get('main')
@@ -241,7 +248,40 @@ assert.equal(icon.props.width, 16)
 assert.equal(icon.props.height, 16)
 const pageController = main.options.inject().controller
 await pageController.load()
+assert.deepEqual(lookups, [], 'mounting and listing presets require no catalog service')
 await pageController.loadModels()
+assert.match(pageController.getSnapshot().catalogError, /Model catalog service unavailable/)
+assert.deepEqual(lookups.splice(0), ['remote:models', 'remote.models', 'remote:session', 'remote.session'])
+
+const catalog = { async catalog() { return { ok: true, value: { groups: [], failures: [] } } } }
+services.set('remote:models', catalog)
+await pageController.loadModels()
+assert.equal(pageController.getSnapshot().catalogStatus, 'ready')
+assert.deepEqual(lookups.splice(0), ['remote:models'])
+services.set('remote.models', catalog)
+services.set('remote.session', fixture.remote.session)
+services.set('remote:models', { async catalog() { return { ok: false, error: { message: 'catalog offline' } } } })
+await pageController.loadModels()
+assert.match(pageController.getSnapshot().catalogError, /catalog offline/)
+assert.deepEqual(lookups.splice(0), ['remote:models'])
+services.delete('remote:models')
+await pageController.loadModels()
+assert.equal(pageController.getSnapshot().catalogStatus, 'ready')
+assert.deepEqual(lookups.splice(0), ['remote:models', 'remote.models'])
+services.set('remote.models', { async catalog() { throw new Error('transport offline') } })
+await pageController.loadModels()
+assert.match(pageController.getSnapshot().catalogError, /transport offline/)
+assert.deepEqual(lookups.splice(0), ['remote:models', 'remote.models'])
+assert.equal(legacyCatalogCalls, 0, 'a failed modern request is not retried on a different endpoint')
+services.delete('remote.models')
+await pageController.loadModels()
+assert.equal(legacyCatalogCalls, 1)
+assert.equal(pageController.getSnapshot().catalogStatus, 'ready')
+assert.deepEqual(lookups.splice(0), ['remote:models', 'remote.models', 'remote:session', 'remote.session'])
+services.set('remote:session', fixture.remote.session)
+await pageController.loadModels()
+assert.equal(legacyCatalogCalls, 2)
+assert.deepEqual(lookups.splice(0), ['remote:models', 'remote.models', 'remote:session'])
 pageController.start('edit', original)
 const tree = main.component({ controller: pageController })
 const nodes = []
@@ -348,6 +388,51 @@ assert.ok(nodes.some(node => node.props?.children === 'Модель: '), 'list r
 assert.ok(!nodes.some(node => node.props?.children === '模型：'), 'Chinese chip label must be replaced under language=ru')
 const ruSwitch = nodes.find(node => node.type === 'HostSwitch')
 assert.equal(ruSwitch.props.label, 'Отключить engineer')
+
+// Render the new sections through the same compiled main slot. No browser or user profile involved.
+function renderSection(section, state) {
+  nodes.length = 0
+  const snapshot = { ...pageController.getSnapshot(), section, ...state }
+  collect(main.component({ controller: { subscribe: () => {}, getSnapshot: () => snapshot } }))
+  const sectionView = nodes.find(node => typeof node.type === 'function' && node.props.state === snapshot)
+  assert.ok(sectionView)
+  collect(sectionView.type(sectionView.props))
+  assert.equal(nodes.filter(node => node.props?.['aria-pressed'] === true).length, 1)
+}
+renderSection('policy', { policy: { version: 'v', depthPolicy: 'host', delegationMode: 'smart', roles: { engineer: {
+  restrictTools: true, allowTools: '', denyTools: 'write', budgetEnabled: true, maxRounds: '3', timeoutMs: '10',
+} } } })
+assert.deepEqual(Array.from(byId('depthPolicy').props.children, node => node.props.value), ['host', 'relative', 'root'])
+assert.deepEqual(Array.from(byId('delegationMode').props.children, node => node.props.value), ['smart', 'legacy', 'solo', 'parallel', 'panel', 'review', 'team', 'economy'])
+for (const key of ['role', 'depthPolicy', 'delegationMode', 'allowTools', 'denyTools', 'maxRounds', 'timeoutMs']) {
+  assert.ok(nodes.some(node => node.type === 'label' && node.props.htmlFor === byId(key).props.id))
+}
+assert.equal(byId('role').props.value, 'engineer')
+assert.equal(byId('timeoutMs').props.min, 1)
+assert.ok(nodes.some(node => node.props?.children === 'Сохранить правила'))
+const workspaceView = { language: 'en', workspaces: [{ id: 'ws', title: 'Local' }], workspaceId: 'ws' }
+renderSection('runs', { ...workspaceView, dashboard: { runs: [] } })
+assert.ok(nodes.some(node => node.props?.children === 'No runs in this workspace yet.'))
+renderSection('runs', { ...workspaceView, dashboard: { runs: [{
+  startedAt: 12345, agentId: 'run-42', receiptId: 'receipt', role: 'engineer', status: 'completed', tokens: 0,
+}] } })
+const disclosure = nodes.find(node => node.type === 'details')
+assert.equal(disclosure.props.children[0].type, 'summary')
+const summary = disclosure.props.children[0]
+assert.notEqual(summary.props.tabIndex, -1)
+const workspacePicker = nodes.find(node => node.type === 'select' && node.props.value === 'ws')
+assert.ok(nodes.some(node => node.type === 'label' && node.props.htmlFor === workspacePicker.props.id))
+// Check the exact compiled class and responsive rules; this fixture cannot measure focus or pixels.
+const focusRule = css.split('}').find(rule => rule.includes(`.${summary.props.className}:focus-visible`))
+assert.match(focusRule, /outline:\s*2px solid/)
+assert.match(css, /@container\s*\(max-width:\s*640px\)/)
+assert.match(css, /grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(100%,\s*8rem\),\s*1fr\)\)/)
+console.log('PASS compiled run history: workspace label, native disclosure, focus outline and narrow layout rules (no GUI)')
+assert.ok(nodes.some(node => node.type === 'code' && node.props.children === 'run-42'))
+assert.ok(nodes.some(node => node.type === 'dd' && node.props.children === '0 (1/1)'))
+assert.ok(nodes.some(node => node.type === 'dd' && node.props.children === 'Unavailable'))
+renderSection('runs', { language: 'zh', runsFailure: { code: 'workspace_unavailable' } })
+assert.ok(nodes.some(node => node.props?.role === 'alert' && node.props.children.includes('工作区')))
 
 for (const cleanup of cleanups.reverse()) cleanup()
 assert.equal(styleNodes.length, 0)

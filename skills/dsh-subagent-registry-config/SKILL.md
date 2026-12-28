@@ -23,12 +23,12 @@ description: "dsh 子代理注册表插件（@caiqy/dsh-subagent-registry）使�
 | -------------- | ---- | ------------------ | ---------------------------------------------------------------------------------------------------- |
 | `name`         | 是   | —                  | agent id = 文件名（去掉 .md）。缺失或空 → **整个文件丢弃**。                                          |
 | `deep`         | 否   | `1`                | 非负整数。`0` = 叶子（能干活但禁止再派发子代理）；`≥1` = 可再派发的相对深度预算。非整数/负数 → 整文件丢弃。 |
-| `display_name` | 否   | 缺省               | 可选 UI 标签；子代理按 `display_name ?? name` 打标签，续跑与追问靠它找到旧 run。                       |
+| `display_name` | 否 | 缺省 | UI 标签，不用于证明实例归属。 |
 | `description`  | 否   | 缺省               | 一行简介，显示在 `use_agent` 工具描述的名册里，供主模型选人。                                          |
 | `model`        | 否   | 缺省 = 继承        | `provider/model` 路由；无斜杠的值视为 provider 名 + 继承该部署默认模型。                                |
 | `thinking`     | 否   | 缺省 = 继承        | `off`/`low`/`medium`/`high`/`max`，**大小写敏感**；其他值 → 整文件丢弃。                                |
 | `background`   | 否   | 缺省 = 前台        | 严格 `true`/`false`（大小写敏感、无缩写）；其他值 → 整文件丢弃。`true` = 默认后台派发，可用 ask_agent 追问。 |
-| `maxRounds`    | 否   | 缺省 = 全局        | 正整数，per-agent 轮数上限（覆盖 `dsh-tui.maxRounds` 全局值）；非正整数 → 整文件丢弃。供 TUI 硬停梯消费。 |
+| `maxRounds` | 否 | 缺省 | 正整数，启用预算时作为默认轮次。 |
 
 最小模板：
 
@@ -57,14 +57,14 @@ You are my-agent. 这段 markdown 正文会原样作为 system prompt。
    use_agent 名册，写清什么时候该派它）。
 2. **模型**：继承部署默认（推荐，留空）／指定 `provider/model` 路由。
 3. **thinking 档位**：不设（继承默认）／off / low / medium / high / max。
-4. **派发深度**：`deep: 0`（叶子，禁止再开子代理）／`deep: 1`（默认，可再派发）。
+4. **派发深度**：`deep: 0`（叶子，禁止再开子代理）／`deep: 1`（默认，仍受宿主上限约束）。
 5. **前台还是后台**：前台一次性（缺省）／`background: true`（后台可持续会话，主对话
    不阻塞、可 `ask_agent` 追问）。
 
 收集完生成 `<agentsDir>/<名字>.md` 写入 agents 目录（正文按用户描述写成人设
 system prompt，**逐字使用**，不要二次改写），并告知生效时机：
 
-- **新文件立即可按名调用**——`use_agent` 执行时会从磁盘重读文件。在 Web 左侧导航打开“子智能体”或手动刷新，工具名册在后续模型请求中同步更新，无需重启；页面保存/删除也自动刷新。纯 CLI/TUI 没有 Web 管理页时，名册在插件下次挂载时更新。
+- **新文件立即可按名调用**——`use_agent` 执行时会从磁盘重读文件。在 Web 左侧导航打开“子智能体”或手动刷新，工具名册在后续模型请求中同步更新，无需重启；页面保存/删除也自动刷新。外部保存会合并刷新，监听不可用时重新挂载。
 - **已有文件的修改**（正文、frontmatter）下次 `use_agent` 调用即生效，无需重启。
 
 ## 插件自身配置（entry config 八键）
@@ -94,7 +94,7 @@ cordis.patch.yml `insert` 项的 `config:` 段，即 entry config）：
 | `askToolName`   | `ask_agent`    | 追问工具名。                                                                                      |
 | `leafDenyTools` | `[]`           | 空 = 静态默认（`subagent`/`subagent_fork`/`workflow`/`ralph` + `toolName`）∩ 宿主当前注册的工具（防陈旧名触发宿主 fail-fast）；非空**原样透传**、不交集，陈旧条目由宿主校验拒绝。 |
 | `resume`        | `auto`         | 续跑档位，见下节。                                                                                |
-| `language`      | `zh`           | 界面/指南/预置 agent 模板语言：`zh` / `en` / `ru`，改后重启 dsh 生效，见下节。                      |
+| `language`      | `zh`           | 界面、命令和配置指南语言：`zh` / `en` / `ru`，改后重启 dsh 生效，见下节。                      |
 
 ### 并发与深度上限（dsh 0.1.7 起，官方托管）
 
@@ -102,17 +102,19 @@ cordis.patch.yml `insert` 项的 `config:` 段，即 entry config）：
 计数/排队）：`maxActiveSubagents`（默认 `8`）、`maxDepth`（默认 `1`），都是
 volatile 字段、免重启热调。用户要"多开几个并行子代理 / 允许更深的嵌套"时，在
 profile patch 写 `subagent: { maxActiveSubagents: N, maxDepth: M }`，或运行时
-`settings.update('subagent', …)`；agent 文件的 `deep` 只是在这条官方预算内收紧
-（`deep: 0` 叶子直接拔掉派发工具）。`maxRounds`（per-agent 轮数上限）仍是本插件
-frontmatter 键，官方没有轮数预算能力，继续由宿主 TUI 硬停梯消费。
+`settings.update('subagent', …)`。新装和升级默认 `host`：`deep` 只能收紧宿主及祖先的上限，达到上限即为叶子。原有多层任务可能被拒绝。`relative` 恢复逐层相对预算；`root` 仅允许主代理派发。`smart` 默认按需委派，`legacy` 恢复原指导。
+角色预算默认关闭。开启时，每次激活独立计算模型请求次数及墙钟时限；策略的 `maxRounds` 优先于角色同名字段。触限取消并阻止自动续跑。无法强制执行的显式限制会在派发前报错。
+在「子智能体 → 协作策略」设置。`list_custom_agents` 按需列出角色。仅可见原生 Teams 步骤可传 `team_task_id` 与 `team_revision`，认领冲突先查任务板。程序根无法公开绑定时，子任务不带工具；显式工具权限无法落实则拒绝。
+
+`list_custom_agents({ name: "analyst", check_route: true })` 按需解析角色路由与思考强度，不生成回复。`resolved` 不是在线调用成功的证明。PTC 下继承父级本步可用的常用开发工具，其他绑定可在角色允许名单点名；工具名单不是文件系统沙箱。
 
 ## 切换插件语言（language）
 
 本插件支持三种语言：`zh`（中文，默认）、`en`（English）、`ru`（Русский），由 entry config 的 `language` 键控制。
 
 - 改法：在插件配置中把 `language` 设为 `zh` / `en` / `ru`（cordis.patch.yml 或 web 插件设置），保存后重启 dsh 生效。
-- 生效范围：web 管理面板文案、本指南（对应语言的正文与模型路由描述）、首次播种的预置 agent（`templates/agents/<language>/`）。
-- 不会改写已存在的 agent 文件：要更换既有 agent 的语言，直接编辑 `~/.dsh/agents/*.md`，或清空 agents 目录后由播种按新语言重建。
+- `language` 影响管理界面、命令和本指南，不影响预置角色。五个角色的名称、简介和提示词均使用中文（`templates/agents/zh/`）。
+- 已有角色文件不会被自动替换。要更改某个角色的语言，请单独编辑该角色，不要清空目录。
 - 当用户问"怎么换成英文/俄语界面"时：说明上面的改法，或代为修改配置并提示重启。触发词：语言、界面语言、换语言、language、язык。
 
 ## 续跑与追问
@@ -128,9 +130,10 @@ frontmatter 键，官方没有轮数预算能力，继续由宿主 TUI 硬停梯
   新版 activation 前台 run 使用 `[fg] <display_name ?? name>` 短前缀标签（v0.14.0 曾用 `[use_agent foreground] ` 长前缀，仍兼容识别）；旧版前台仍为普通标签的 one-shot。后台保持普通标签，两种前台均可续跑。
   后续取消的 pending input 或未闭合新 turn 也算可续，不能只看较早的 completed。
   两个支持版本的公开 API 尚不支持带当前 composition、caller-only 投递的 managed cold resume；前台续跑由 `agents.resume` 驱动，调用取消可停止，但不受 manager 并发槽和 `interrupt_agent` 管理，也不能用 stock `send_message` 联系父级。新派发与后台追问由 manager 管理。
-- **`ask_agent` 面向 background run**：对最近的后台 run 追问并**等回复**（按
+- **`ask_agent` 面向 background run**：对唯一匹配的后台 run 追问并**等回复**（按
   `agent` 名或派发时返回的 `agent_id`，二者传且仅传一个；可选 `timeout` 秒数上限，
   `≤0` 视为未传）。前台一次性 run 不能追问——它的续跑走 `use_agent` 的 resume 机制。
+  同名多实例必须用 `agent_id`。`send_message` 只送达，用 `subagentName`。超时后用 `get_agent_result(agent_id, message_id)` 查原回执，不重发。历史缺绑定、文件替换、权限或配置改变均可能阻止恢复，不可自动换任务。
 
 ## 接入与使用体检（debug）
 
@@ -152,11 +155,12 @@ grep dsh-subagent-registry ~/.dsh/profiles/<profile>/cordis.patch.yml
 ```
 
 注意 dump-config 显示的是 patch 层的**组合结果**，不含 schema 物化后的运行时值。
+如果有插件管理器，先核对当前 profile 中该包的 `installed` 和 `enabled`。只有安装记录或配置残留而 `enabled: false` 时，不会注册工具；这和 `disabledAgents` 只过滤角色不同。
 
 ### 第 3 步：通了吗（目录扫描 + 工具注册 + 模型可见）
 
-- `ls ~/.dsh/agents/`：首次启动（目录原本为空）会植入 workhorse / oldfox / rubber-duck
-  三个预置 agent——它们在，说明 agentsDir 扫描通了。
+- 用 `list_custom_agents` 核对当前可派名册。默认角色：技术分析师 `analyst` 查现状和根因，软件架构师 `architect` 比较设计方案，开发工程师 `developer` 实施并自测，代码审查员 `reviewer` 独立检查方案或差异，测试工程师 `tester` 设计用例和复验。主代理决定方案，按需选人。
+- 预置角色默认继承模型和思考强度，`deep: 0`。职责提示不是权限控制；硬限制通过协作策略配置。
 - 会话里直接问模型："列出你当前可用的工具"——应见 `use_agent` / `ask_agent`，且
   `use_agent` 的描述里带 agent 名册。
 - 顺手验证 skill 路由：跟模型聊"帮我配个子代理"，应能调出 `dsh-subagent-registry-config` 技能。
@@ -190,15 +194,13 @@ grep dsh-subagent-registry ~/.dsh/profiles/<profile>/cordis.patch.yml
    负数、`thinking`/`background` 非法值，都会**整文件丢弃**（不是降级修复）。
 2. **agent 没出现在 `use_agent` 工具里** → 依次查：agentsDir 配得对不对（默认
    `$DSH_HOME/agents`）；文件是不是 `<名字>.md` 直接放在目录顶层（不递归子目录）；
-   frontmatter 是否合法且 name 与文件名一致（见上一条）。Web 管理页打开或刷新会同步名册；纯 CLI/TUI 下次挂载更新名册，新文件均可立即按名调用。
-3. **预置 agent 丢了/被改** → 首次启动只在目录为空时植入 workhorse / oldfox /
-   rubber-duck 三个预置 agent；已有文件永远不会被覆盖，删掉就是删掉。卸载插件也
-   不会动 `~/.dsh/agents/` 里的文件。
+   frontmatter 是否合法且 name 与文件名一致（见上一条）。Web 管理页打开或刷新会同步名册；外部修改自动合并刷新，监听失败时下次挂载更新，新文件均可立即按名调用。
+3. **缺少预置角色** → 挂载时只在 `agentsDir` 顶层没有 Markdown 文件时初始化。旧目录不会自动迁移；从包内 `templates/agents/zh/` 按需复制同名模板，先检查冲突和角色策略，不清空目录。
 
 
 ## 代理启停与 rc.2 选择性适配
 
-新增第八个 entry config 键 `disabledAgents`：要停用的 agent 名字数组，默认 `[]`，支持热更新，不修改 agent 文件。停用后从派发和追问工具名册中隐藏，并拒绝按名字派发或追问；已有后台 run 仍可通过 `agent_id` 联系。示例：`disabledAgents: [oldfox]`。
+新增第八个 entry config 键 `disabledAgents`：要停用的 agent 名字数组，默认 `[]`，支持热更新，不修改 agent 文件。停用后从派发和追问工具名册中隐藏，并拒绝按名字派发或追问；按 `agent_id` 追问也会拒绝。示例：`disabledAgents: [reviewer]`。
 
 在提供命令及问答服务的宿主中运行 `/registry-config`，勾选所有要停用的代理（已有停用项需继续勾选），取消勾选恢复启用。保存后刷新两个工具的名册。取消不写配置；未出现在名册中的缺失或损坏文件保留原停用状态。无问答面板时，按提示在插件 entry config 手工修改 `disabledAgents`。
 
