@@ -36,8 +36,11 @@ export function agentResultTool(ctx: Context, dir: string) {
       const row = receipt === undefined ? binding.rows.at(-1) : binding.rows.find(r => r.receiptId === receipt)
       if (!row) throw new Error('Unknown or expired receipt for this instance')
       const messageId = row.receiptId
-      const result = (status: string, value = '') => ({ agentId: String(id), status, messageId,
-        text: value.slice(offset, offset + 8000), ...(value.length > offset + 8000 ? { nextOffset: offset + 8000 } : {}) })
+      const result = (status: string, value = '') => ({
+        agentId: String(id), status, ...(messageId !== undefined && { messageId }),
+        text: value.slice(offset, offset + 8000),
+        ...(value.length > offset + 8000 ? { nextOffset: offset + 8000 } : {}),
+      })
       if (binding.limit && row === binding.rows.at(-1)) return result('cancelled', binding.limit)
       // A rejected or unconfirmed send has no consuming turn. Never infer one
       // from a later reply to a different message on the same instance.

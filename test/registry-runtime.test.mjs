@@ -76,6 +76,8 @@ try {
   const afterRestart = host()
   const ask = askAgentTool(afterRestart, { agentsDir: dir, toolName: 'ask_agent', pollMs: 1 })
   const query = agentResultTool(afterRestart, dir)
+  // Optional fields must be absent, not present with undefined (the host rejects that).
+  assert.deepEqual(await query.execute({ agent_id }, exec), { agentId: agent_id, status: 'running', text: '' })
   const request = { agent_id, message: 'private followup', timeout: 0.01 }
   const disabled = askAgentTool(afterRestart, { agentsDir: dir, toolName: 'ask_agent', disabledAgents: ['alpha'] })
   await assert.rejects(disabled.execute(request, exec), /disabled/)
@@ -98,7 +100,9 @@ try {
   assert.equal((await query.execute(target, exec)).status, 'partial')
   log.push(completed)
   answer(3, 'newer', 'wrong turn')
-  assert.equal((await query.execute(target, exec)).text, 'late answer')
+  assert.deepEqual(await query.execute(target, exec), {
+    agentId: agent_id, status: 'completed', messageId: receipt.messageId, text: 'late answer',
+  })
   assert.equal(countTokens(log), 27)
   assert.equal(countTokens([{ type: 'assistant/message', data: {} }]), undefined)
   await assert.rejects(query.execute({ agent_id, message_id: 'unknown' }, exec), /receipt/)
@@ -132,8 +136,7 @@ try {
   assert.equal((await query.execute({ agent_id }, exec)).status, 'failed')
   answer(4, 'not-ours', 'other answer')
   const failed = await query.execute({ agent_id }, exec)
-  assert.equal(failed.status, 'failed')
-  assert.equal(failed.text, '')
+  assert.deepEqual(failed, { agentId: agent_id, status: 'failed', text: '' })
   assert.equal(attempts, 1)
   assert.equal((await query.execute(target, exec)).text, 'late answer')
 

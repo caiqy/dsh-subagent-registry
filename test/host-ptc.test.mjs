@@ -15,6 +15,10 @@ import { hostFixture } from './host-parent.mjs'
 class Scripted extends LlmAdapter {
   async resolveModel(provider, id) { return { provider, id, name: id, reasoning: { efforts: [{ id: 'high', name: 'High' }] } } }
   async *stream(options) {
+    if (this.backgroundReply) {
+      yield* this.reply(options.model === 'child' ? this.backgroundReply : 'settlement received')
+      return
+    }
     assert.deepEqual(options.tools?.map(t => t.name), ['run_code'])
     if (this.role.meta.name === 'analyst') {
       assert.equal(options.model, 'child')
@@ -33,7 +37,9 @@ class Scripted extends LlmAdapter {
     }
     const result = JSON.stringify(options.messages.at(-1))
     assert.match(result, /verified-role-result/, result)
-    const text = 'verified child'
+    yield* this.reply('verified child')
+  }
+  *reply(text) {
     yield { type: 'block-start', index: 0, blockType: 'text' }
     yield { type: 'text-delta', index: 0, text }
     yield { type: 'block-end', index: 0, block: { type: 'text', text } }
@@ -125,6 +131,25 @@ try {
     if (name === 'developer') assert.equal(await readFile(file, 'utf8'), 'after')
     console.log('PASS PTC', name)
   }
+
+  // Run through the host pipeline: directly calling execute() skips lossless JSON validation.
+  script.backgroundReply = 'first answer'
+  await run(`const bg = await tools.use_agent({agent:'analyst',prompt:'background query',background:true})`)
+  await ctx.subagents.waitForTreeWork(parent)
+  await parent.whenIdle()
+  const first = await run(`const first = await tools.get_agent_result({agent_id:bg.subagentId});
+    if (first.agentId !== bg.subagentId || first.status !== 'completed' || 'messageId' in first) throw Error(JSON.stringify(first));
+    inspect(first.text)`)
+  assert.match(first, /first answer/)
+  script.backgroundReply = 'second answer'
+  const followUp = await run(`const reply = await tools.ask_agent({agent_id:bg.subagentId,message:'follow up',timeout:5});
+    const result = await tools.get_agent_result({agent_id:bg.subagentId,message_id:reply.messageId});
+    if (!reply.messageId || result.messageId !== reply.messageId || result.status !== 'completed') throw Error(JSON.stringify(result));
+    inspect(result.text)`)
+  assert.match(followUp, /second answer/)
+  await ctx.subagents.waitForTreeWork(parent)
+  await parent.whenIdle()
+  console.log('PASS PTC result query: first answer without a receipt, follow-up with exact receipt')
 } finally {
   process.chdir(previous)
   if (oldHome === undefined) delete process.env.DSH_HOME
