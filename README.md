@@ -4,7 +4,7 @@
 
 开发分支：见 [DSH 0.3 / 0.4 验证与子代理优化建议](docs/SUBAGENT-COMPATIBILITY.md)。已安装不代表正在启用；排查工具缺失先核对当前 profile 的 bundle 状态，再看角色开关与本轮工具准入。
 
-个人发行包为 `@caiqy/dsh-subagent-registry@0.17.0-dsh.6`，基于上游 v0.17.0（`36b4acf`），选择性移植 v0.20.0 的兼容修复与名册管理。保留上游作者署名；本次移植的 Apache-2.0 代码及原 MIT 贡献声明见 LICENSE、LICENSE-MIT 和 NOTICE。上游历史见 CHANGELOG.md。`main` 跟随上游，个人发行从长期 `dsh/enhanced` 分支运行 [publish-caiqy.yml](.github/workflows/publish-caiqy.yml)，个人 tag 前缀为 `caiqy-subagent-registry-v`。不与上游包同时启用：两者共享 Cordis id、工具和技能。
+个人发行包为 `@caiqy/dsh-subagent-registry@dsh`，基于上游 v0.17.0（`36b4acf`），选择性移植 v0.20.0 的兼容修复与名册管理。保留上游作者署名；本次移植的 Apache-2.0 代码及原 MIT 贡献声明见 LICENSE、LICENSE-MIT 和 NOTICE。上游历史见 CHANGELOG.md。个人发行从 `caiqy/dsh-subagent-registry` 的 `main` 分支运行 [publish-caiqy.yml](.github/workflows/publish-caiqy.yml)，个人 tag 前缀为 `caiqy-subagent-registry-v`。不与上游包同时启用：两者共享 Cordis id、工具和技能。
 
 发布使用 GitHub-hosted Node 24 / npm 11、npm Trusted Publishing（OIDC）、Environment `npm-publish`。先推送源码，再从父工作区运行 `pnpm release subagent-registry 0.17.0-dsh.1 --check`，去掉 `--check` 才发布同一已验证 tarball 到 npm `dsh` tag（含 provenance）；发布后校验 npm SRI 与实际下载字节。首次 npm 包与 Trusted Publisher 配置需由维护者完成。安装可使用 `dsh plugin --profile <profile> add @caiqy/dsh-subagent-registry@dsh`。
 
