@@ -73,7 +73,9 @@ export function registerDelegationGuidance(
     const step = (context as StepContext).toolStep
     const program = step && context.scope && step.agent === context.scope
       ? programView(ctx, context.scope as Agent, step)?.bindings : undefined
-    const visible = program ? new Set(program.keys()) : visibleToolNames(ctx, context, assembly.tools)
+    // New hosts attach declarations only after the presentation waterfall.
+    const presented = 'tools' in assembly && Array.isArray(assembly.tools) ? assembly.tools : undefined
+    const visible = program ? new Set(program.keys()) : visibleToolNames(ctx, context, presented)
     const lookup = (name: string) => program ? program.get(name) : ctx.tools.get(name, context.scope)
     if (!visible?.has(dispatch.name) || lookup(dispatch.name) !== dispatch) return assembly
 
@@ -114,7 +116,11 @@ export function registerDelegationGuidance(
       replaced = true
       return replacement
     })
-    if (!replaced) sections.push({ name: `tool:${dispatch.name}:delegation`, text })
+    if (!replaced) {
+      const order = ctx.systemPrompt.getSectionOrder('TOOL_SUBAGENT')
+      const guidance = { name: `tool:${dispatch.name}:delegation`, order, text }
+      sections.push(guidance)
+    }
     return { ...assembly, sections }
   })
 }

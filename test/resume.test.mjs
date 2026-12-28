@@ -434,6 +434,8 @@ function fakeResumeBackend(prior, scriptTurn, { whenIdle = async () => {}, paren
 const DRIVE_PARENT = {
   id: 'session-parent',
   options: { provider: 'parent-prov', model: 'parent-model' },
+  // Recent hosts resolve the live route instead of reading creation options.
+  model: { current: () => DRIVE_PARENT.options },
   session: { header: { delegationDepth: 0 }, requestHeader: () => undefined },
 }
 

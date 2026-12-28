@@ -21,7 +21,7 @@ ctx.tools = {
   getAll() { return [dispatch, ask] },
   get(name) { return name === dispatch.name ? dispatch : name === ask.name ? ask : undefined },
 }
-ctx.systemPrompt.section({ order: 1, name: 'tool:subagent', text: 'Start independent delegations with `subagent` together in one assistant message and continue useful work while they run.' })
+const removeNative = ctx.systemPrompt.section({ order: 1, name: 'tool:subagent', text: 'Start independent delegations with `subagent` together in one assistant message and continue useful work while they run.' })
 ctx.systemPrompt.tools(context => ({ schemas: ctx.tools.schemas(context.scope, context.toolSet) }))
 registerDelegationGuidance(ctx, dispatch, ask)
 try {
@@ -33,6 +33,21 @@ try {
   assert.doesNotMatch(hidden.sections.map(s => s.text).join('\n'), /from the `use_agent` roster/)
   const noAsk = await ctx.systemPrompt.assemble({ toolSet: new Set(['use_agent', 'subagent']) })
   assert.doesNotMatch(noAsk.sections.map(s => s.text).join('\n'), /Use `ask_agent`/)
+
+  // A presentation-only host sorts middleware contributions after assembly.
+  removeNative()
+  const order = ctx.systemPrompt.getSectionOrder('TOOL_SUBAGENT')
+  ctx.systemPrompt.section({ order: order + 1, name: 'later', text: 'Leave this after delegation.' })
+  const fallback = await ctx.systemPrompt.assemble()
+  const guidance = fallback.sections.filter(s => s.name === 'tool:use_agent:delegation')
+  assert.equal(guidance.length, 1)
+  assert.equal(guidance[0].order, order)
+  assert.match(guidance[0].text, /from the `use_agent` roster/)
+  if (fallback.sections.some(s => s.name === 'later' && s.order === order + 1)) {
+    assert.ok(fallback.sections.indexOf(guidance[0]) < fallback.sections.findIndex(s => s.name === 'later'))
+  }
+  const unavailable = await ctx.systemPrompt.assemble({ toolSet: new Set(['subagent']) })
+  assert.ok(!unavailable.sections.some(s => s.name === 'tool:use_agent:delegation'))
   console.log('delegation-guidance: PASS — real assembly and per-step visibility')
 } finally { await ctx.fiber.dispose() }
 
@@ -66,6 +81,16 @@ try {
     return result.sections[1].text.slice(0, -suffix.length)
   }
   const smart = await render()
+  const presentation = { sections: [assembly.sections[0]] }
+  const context = { scope: agent, toolStep: { agent, declares: def => def === tools.get('delegate') } }
+  local.systemPrompt = { getSectionOrder: name => { assert.equal(name, 'TOOL_SUBAGENT'); return 1234 } }
+  const appended = await assemble(undefined, context, async () => presentation)
+  assert.ok(!('tools' in appended))
+  assert.equal(presentation.sections.length, 1)
+  assert.equal(appended.sections[1].order, 1234)
+  assert.doesNotMatch(appended.sections[1].text, /follow_up|list_custom_agents/)
+  const empty = { ...presentation, tools: [] }
+  assert.equal(await assemble(undefined, { scope: agent }, async () => empty), empty)
   assert.match(smart, /Handle simple tasks directly/)
   assert.match(smart, /workspace model overrides.*reasoning effort.*cross-model/)
   assert.match(smart, /never silently substitute/)
